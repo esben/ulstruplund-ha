@@ -2,7 +2,12 @@
 
 import pytest
 
-from custom_components.ulstruplund.floor_control import Reason, ValveCommand, decide
+from custom_components.ulstruplund.floor_control import (
+    Forecast,
+    Reason,
+    ValveCommand,
+    decide,
+)
 
 
 @pytest.mark.parametrize(
@@ -45,6 +50,39 @@ def test_reverse_flow(inflow, outflow, command):
         outflow_temp=outflow,
     )
     assert decision.command == command
+
+
+@pytest.mark.parametrize(
+    ("inflow", "command", "reason"),
+    [
+        (30.0, ValveCommand.CLOSE, Reason.INFLOW_TOO_COLD),
+        (31.0, ValveCommand.CLOSE, Reason.INFLOW_TOO_COLD),
+        (31.1, ValveCommand.OPEN, Reason.BELOW_SETPOINT),
+        (None, ValveCommand.OPEN, Reason.BELOW_SETPOINT),
+    ],
+)
+def test_inflow_too_cold(inflow, command, reason):
+    decision = decide(
+        enabled=True,
+        setpoint=32.0,
+        floor_temp=31.0,
+        inflow_temp=inflow,
+        outflow_temp=inflow,
+    )
+    assert (decision.command, decision.reason) == (command, reason)
+
+
+def test_inflow_too_cold_with_forecast():
+    decision = decide(
+        enabled=True,
+        setpoint=32.0,
+        floor_temp=31.0,
+        inflow_temp=30.0,
+        forecast=Forecast(
+            valve_open=True, max_if_closed=31.0, min_if_open=30.0, can_switch=False
+        ),
+    )
+    assert decision.reason == Reason.INFLOW_TOO_COLD
 
 
 @pytest.mark.parametrize(

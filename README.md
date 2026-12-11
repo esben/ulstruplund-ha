@@ -35,7 +35,7 @@ ulstruplund:
 | `name` | `id` | Display name |
 | `floor_temp` | required | Floor temperature sensor |
 | `valve` | required | On/off valve |
-| `inflow_temp`, `outflow_temp` | none | Both or neither; enables reverse-flow protection |
+| `inflow_temp`, `outflow_temp` | none | Both or neither; enables reverse-flow and cold-inflow protection |
 | `setpoint` | 32.0 | Initial setpoint (restored value wins after first start) |
 | `min_temp` / `max_temp` | 15.0 / 35.0 | Setpoint range in the UI |
 | `cold_tolerance` | 0.5 | Open when floor is this much below setpoint |
@@ -49,7 +49,9 @@ ulstruplund:
 
 The valve is closed when the thermostat is off or the floor sensor has been
 unavailable for 5 minutes (sensors are often briefly unavailable after a
-restart). The `control_reason` attribute shows why the last decision was
+restart). It is also closed when the inflow (5-minute average) is not warmer
+than the floor, e.g. when the heat source is off while the circulation pump
+runs, as the water would then only take heat out of the floor. The `control_reason` attribute shows why the last decision was
 made.
 
 ### Predictive control
@@ -84,7 +86,7 @@ These can be estimated from the floor temperature and valve history.
 
 The `forecast_max_if_closed` and `forecast_min_if_open` attributes show the
 current forecast. The valve history is kept across restarts. Safety closing
-(thermostat off, sensor unavailable, reverse flow) ignores
+(thermostat off, sensor unavailable, reverse flow, cold inflow) ignores
 `min_switch_interval`.
 
 With `adaptive` (the default), the heating and cooling rates are

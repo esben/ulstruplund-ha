@@ -22,6 +22,7 @@ class Reason(StrEnum):
     SENSOR_UNAVAILABLE = "sensor_unavailable"
     SENSOR_UNAVAILABLE_WAITING = "sensor_unavailable_waiting"
     REVERSE_FLOW = "reverse_flow"
+    INFLOW_TOO_COLD = "inflow_too_cold"
     BELOW_SETPOINT = "below_setpoint"
     ABOVE_SETPOINT = "above_setpoint"
     WITHIN_HYSTERESIS = "within_hysteresis"
@@ -100,6 +101,8 @@ def decide(
         and _diff(inflow_temp, outflow_temp) < -reverse_flow_margin
     ):
         return Decision(ValveCommand.CLOSE, Reason.REVERSE_FLOW)
+    if inflow_temp is not None and _diff(inflow_temp, floor_temp) <= 0:
+        return Decision(ValveCommand.CLOSE, Reason.INFLOW_TOO_COLD)
     if forecast is not None:
         return _decide_forecast(setpoint, cold_tolerance, hot_tolerance, forecast)
     if _diff(setpoint, floor_temp) >= cold_tolerance:
