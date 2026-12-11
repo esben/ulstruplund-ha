@@ -232,6 +232,12 @@ def test_estimator_bounds_and_restore():
     restored.restore(estimator.as_dict())
     assert restored.as_dict() == estimator.as_dict()
 
+    # Saved by another version: start over from the configuration
+    old = estimator.as_dict() | {"version": 1}
+    restored = RateEstimator(MODEL)
+    restored.restore(old)
+    assert (restored.heating_rate, restored.cooling_rate) == (0.55, 0.38)
+
     # Changed configuration: start over from it
     other = RateEstimator(FloorModel(MODEL.dead_time, MODEL.lag, 0.6, 0.4))
     other.restore(estimator.as_dict())

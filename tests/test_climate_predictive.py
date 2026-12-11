@@ -187,6 +187,7 @@ async def test_estimator_restored(hass, freezer):
                     "valve_history": [],
                     "floor_temp_history": [],
                     "estimator": {
+                        "version": 2,
                         "initial": [0.55, 0.38],
                         "rates": [0.6, 0.42],
                         "p": [[0.001, 0.0], [0.0, 0.001]],

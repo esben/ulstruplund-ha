@@ -196,6 +196,10 @@ class RateEstimator:
     INITIAL_STD = 0.1
     DRIFT_STD = 0.005
     NOISE_STD = 0.1
+    # Saved estimates with another version are discarded. Version 2: before
+    # the valves were closed on cold inflow, heat outages with open valves
+    # pulled the heating rate estimates down to their minimum.
+    VERSION = 2
 
     def __post_init__(self) -> None:
         self.reset()
@@ -256,6 +260,7 @@ class RateEstimator:
 
     def as_dict(self) -> dict:
         return {
+            "version": self.VERSION,
             "initial": [self.initial.heating_rate, self.initial.cooling_rate],
             "rates": [self.heating_rate, self.cooling_rate],
             "p": self.p,
@@ -263,6 +268,8 @@ class RateEstimator:
 
     def restore(self, data: dict) -> None:
         """Restore saved state, unless the configured rates have changed since."""
+        if data.get("version") != self.VERSION:
+            return
         if data.get("initial") != [self.initial.heating_rate, self.initial.cooling_rate]:
             return
         self.heating_rate, self.cooling_rate = data["rates"]
