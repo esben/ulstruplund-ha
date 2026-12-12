@@ -2,12 +2,13 @@
 
 Kept free of Home Assistant imports so it can be unit tested directly.
 
-The floor is modelled as: the valve signal is delayed by dead_time and
-smoothed by a first-order lag, and the floor temperature rises with
-heating_rate times that signal, minus a constant cooling_rate:
+The floor is heated by the water in proportion to how much warmer the inflow
+is than the floor, while the valve is open. That heat input is delayed by
+dead_time and smoothed by a first-order lag. The floor loses heat to the room
+in proportion to how much warmer it is than the room:
 
-    dT/dt = heating_rate * x(t) - cooling_rate
-    x = lag(valve(t - dead_time))
+    dT/dt = heating_coefficient * x(t) - cooling_coefficient * (T - T_room)
+    x = lag(u(t - dead_time)),  u = valve * max(T_inflow - T, 0)
 """
 
 from bisect import bisect_right
@@ -22,8 +23,10 @@ STEP = timedelta(minutes=1)
 class FloorModel:
     dead_time: timedelta
     lag: timedelta
-    heating_rate: float  # °C/h with the valve fully open
-    cooling_rate: float  # °C/h with the valve closed
+    # °C/h per °C the inflow is warmer than the floor, with the valve open
+    heating_coefficient: float
+    # °C/h per °C the floor is warmer than the room
+    cooling_coefficient: float
 
     @property
     def horizon(self) -> timedelta:
@@ -113,34 +116,54 @@ def time_weighted_mean(
     return total / seconds if seconds else None
 
 
-def lagged_signal(
-    model: FloorModel,
-    history: History[bool],
-    start: datetime,
-    end: datetime,
-    assume_open: bool | None = None,
-    now: datetime | None = None,
-) -> list[float]:
-    """Return the delayed and smoothed valve signal x for each STEP in [start, end).
+@dataclass
+class Measurements:
+    """Measured history of the floor and the inputs to the model."""
 
-    Valve states after now are taken to be assume_open.
-    """
-    alpha = 1 - math.exp(-STEP / model.lag) if model.lag > timedelta(0) else 1.0
+    valves: History[bool] = field(default_factory=History)
+    floor: History[float | None] = field(default_factory=History)
+    inflow: History[float | None] = field(default_factory=History)
+    room: History[float | None] = field(default_factory=History)
 
-    def valve(when: datetime) -> float:
-        if now is not None and assume_open is not None and when >= now:
-            return 1.0 if assume_open else 0.0
-        return 1.0 if history.state_at(when) else 0.0
+    def heat_input(self, when: datetime) -> float:
+        """u: how much warmer the inflow was than the floor, if the valve was open."""
+        if not self.valves.state_at(when):
+            return 0.0
+        inflow, floor = self.inflow.state_at(when), self.floor.state_at(when)
+        if inflow is None or floor is None:
+            return 0.0
+        return max(inflow - floor, 0.0)
 
-    # Let the lag settle before start
+    def prune(self, before: datetime) -> None:
+        for history in (self.valves, self.floor, self.inflow, self.room):
+            history.prune(before)
+
+
+def _alpha(model: FloorModel) -> float:
+    return 1 - math.exp(-STEP / model.lag) if model.lag > timedelta(0) else 1.0
+
+
+def _settled_lag(model: FloorModel, measured: Measurements, start: datetime) -> float:
+    """Lag state just before the heat input at start - dead_time reaches the floor."""
+    alpha = _alpha(model)
     t = start - model.dead_time - 6 * model.lag
-    x = valve(t)
+    x = measured.heat_input(t)
     while t < start - model.dead_time:
-        x += alpha * (valve(t) - x)
+        x += alpha * (measured.heat_input(t) - x)
         t += STEP
+    return x
+
+
+def lagged_heat(
+    model: FloorModel, measured: Measurements, start: datetime, end: datetime
+) -> list[float]:
+    """Delayed and smoothed measured heat input x for each STEP in [start, end)."""
+    alpha = _alpha(model)
+    x = _settled_lag(model, measured, start)
     out = []
+    t = start - model.dead_time
     while t < end - model.dead_time:
-        x += alpha * (valve(t) - x)
+        x += alpha * (measured.heat_input(t) - x)
         out.append(x)
         t += STEP
     return out
@@ -148,21 +171,39 @@ def lagged_signal(
 
 def forecast(
     model: FloorModel,
-    history: History[bool],
+    measured: Measurements,
     now: datetime,
     floor_temp: float,
+    inflow_temp: float,
+    room_temp: float,
     assume_open: bool,
 ) -> tuple[float, float]:
     """Return (min, max) of the floor temperature from now until model.horizon.
 
-    Assumes the valve is open/closed from now on, and accounts for the heat
-    already on its way due to earlier valve states.
+    Assumes the valve is open/closed from now on, with the inflow and room
+    temperatures staying as given, and accounts for the heat already on its
+    way due to earlier valve states.
     """
-    signal = lagged_signal(model, history, now, now + model.horizon, assume_open, now)
+    alpha = _alpha(model)
     step_h = STEP / timedelta(hours=1)
+    dead_steps = model.dead_time // STEP
+    x = _settled_lag(model, measured, now)
+    # Predicted floor temperature at now + i * STEP
+    predicted = [floor_temp]
     temp = low = high = floor_temp
-    for x in signal:
-        temp += (model.heating_rate * x - model.cooling_rate) * step_h
+    for i in range(model.horizon // STEP):
+        if i < dead_steps:
+            u = measured.heat_input(now + (i - dead_steps) * STEP)
+        elif assume_open:
+            u = max(inflow_temp - predicted[i - dead_steps], 0.0)
+        else:
+            u = 0.0
+        x += alpha * (u - x)
+        temp += (
+            model.heating_coefficient * x
+            - model.cooling_coefficient * (temp - room_temp)
+        ) * step_h
+        predicted.append(temp)
         low = min(low, temp)
         high = max(high, temp)
     return low, high
@@ -170,89 +211,101 @@ def forecast(
 
 @dataclass
 class RateEstimator:
-    """Online estimate of a model's heating and cooling rates.
+    """Online estimate of a model's heating and cooling coefficients.
 
     Every sample compares the floor temperature change over a window with the
-    heat that reached the floor in it according to the model (valve signal
-    delayed and lagged):
+    heat that reached the floor in it according to the model (measured heat
+    input delayed and lagged) and the heat lost to the room:
 
-        delta_temp = heating_rate * heat_hours - cooling_rate * hours
+        delta_temp = heating_coefficient * heat - cooling_coefficient * loss
 
-    and updates the rates with a Kalman filter. The rates drift slowly (e.g.
-    with the weather), modelled as a random walk. Estimates are kept within
-    0.5-2 times the initial (configured) rates.
+    with heat the sum of x, and loss the sum of floor minus room temperature,
+    over the window (°C·h). The coefficients are updated with a Kalman filter.
+    They drift slowly (e.g. with the weather), modelled as a random walk.
+    Estimates are kept within 0.5-2 times the configured coefficients.
     """
 
     initial: FloorModel
-    heating_rate: float = field(init=False)
-    cooling_rate: float = field(init=False)
-    # Covariance of (heating_rate, cooling_rate)
+    heating_coefficient: float = field(init=False)
+    cooling_coefficient: float = field(init=False)
+    # Covariance of (heating_coefficient, cooling_coefficient)
     p: list[list[float]] = field(init=False)
 
     # Window and interval between samples
     WINDOW = timedelta(hours=2)
     INTERVAL = timedelta(minutes=30)
-    # Initial uncertainty, drift per sample, and sample noise (std, °C/h, °C)
-    INITIAL_STD = 0.1
-    DRIFT_STD = 0.005
+    # Initial uncertainty and drift per sample, relative to the configured
+    # coefficients, and sample noise (°C)
+    INITIAL_STD = 0.2
+    DRIFT_STD = 0.01
     NOISE_STD = 0.1
     # Saved estimates with another version are discarded. Version 2: before
     # the valves were closed on cold inflow, heat outages with open valves
-    # pulled the heating rate estimates down to their minimum.
-    VERSION = 2
+    # pulled the heating rate estimates down to their minimum. Version 3:
+    # coefficients of the inflow-temperature model instead of rates.
+    VERSION = 3
 
     def __post_init__(self) -> None:
         self.reset()
 
+    @property
+    def _scale(self) -> tuple[float, float]:
+        return self.initial.heating_coefficient, self.initial.cooling_coefficient
+
     def reset(self) -> None:
-        self.heating_rate = self.initial.heating_rate
-        self.cooling_rate = self.initial.cooling_rate
-        self.p = [[self.INITIAL_STD**2, 0.0], [0.0, self.INITIAL_STD**2]]
+        self.heating_coefficient, self.cooling_coefficient = self._scale
+        g, c = self._scale
+        self.p = [[(self.INITIAL_STD * g) ** 2, 0.0], [0.0, (self.INITIAL_STD * c) ** 2]]
 
     @property
     def model(self) -> FloorModel:
         return replace(
-            self.initial, heating_rate=self.heating_rate, cooling_rate=self.cooling_rate
+            self.initial,
+            heating_coefficient=self.heating_coefficient,
+            cooling_coefficient=self.cooling_coefficient,
         )
 
-    def sample(
-        self,
-        valves: History[bool],
-        temps: History[float | None],
-        now: datetime,
-    ) -> bool:
+    def sample(self, measured: Measurements, now: datetime) -> bool:
         """Update from the window ending now; return whether there was enough data."""
         start = now - self.WINDOW
-        first_temp, first_valve = temps.first_change, valves.first_change
-        if first_temp is None or first_temp > start:
-            return False
+        first_valve = measured.valves.first_change
         if first_valve is None or first_valve > start - self.initial.memory:
             return False
-        window = temps.values_between(start, now)
-        if not window or any(t is None for t in window):
-            return False
+        temps = (measured.floor, measured.inflow, measured.room)
+        for history in temps:
+            first = history.first_change
+            if first is None or first > start:
+                return False
+            if any(t is None for t in history.values_between(start, now)):
+                return False
         step_h = STEP / timedelta(hours=1)
-        heat_hours = sum(lagged_signal(self.initial, valves, start, now)) * step_h
-        delta = temps.state_at(now) - temps.state_at(start)  # type: ignore[operator]
-        self.update(delta, heat_hours, self.WINDOW / timedelta(hours=1))
+        heat = sum(lagged_heat(self.initial, measured, start, now)) * step_h
+        loss = 0.0
+        t = start
+        while t < now:
+            loss += (measured.floor.state_at(t) - measured.room.state_at(t)) * step_h  # type: ignore[operator]
+            t += STEP
+        delta = measured.floor.state_at(now) - measured.floor.state_at(start)  # type: ignore[operator]
+        self.update(delta, heat, loss)
         return True
 
-    def update(self, delta_temp: float, heat_hours: float, hours: float) -> None:
-        """Kalman filter update with delta_temp = G * heat_hours - L * hours."""
+    def update(self, delta_temp: float, heat: float, loss: float) -> None:
+        """Kalman filter update with delta_temp = G * heat - C * loss."""
         p = self.p
-        q = self.DRIFT_STD**2
-        p = [[p[0][0] + q, p[0][1]], [p[1][0], p[1][1] + q]]
-        h = (heat_hours, -hours)
+        g0, c0 = self._scale
+        p = [
+            [p[0][0] + (self.DRIFT_STD * g0) ** 2, p[0][1]],
+            [p[1][0], p[1][1] + (self.DRIFT_STD * c0) ** 2],
+        ]
+        h = (heat, -loss)
         ph = (p[0][0] * h[0] + p[0][1] * h[1], p[1][0] * h[0] + p[1][1] * h[1])
         s = h[0] * ph[0] + h[1] * ph[1] + self.NOISE_STD**2
         k = (ph[0] / s, ph[1] / s)
-        error = delta_temp - (self.heating_rate * heat_hours - self.cooling_rate * hours)
-        self.heating_rate = _clamp(
-            self.heating_rate + k[0] * error, self.initial.heating_rate
+        error = delta_temp - (
+            self.heating_coefficient * heat - self.cooling_coefficient * loss
         )
-        self.cooling_rate = _clamp(
-            self.cooling_rate + k[1] * error, self.initial.cooling_rate
-        )
+        self.heating_coefficient = _clamp(self.heating_coefficient + k[0] * error, g0)
+        self.cooling_coefficient = _clamp(self.cooling_coefficient + k[1] * error, c0)
         self.p = [
             [p[0][0] - k[0] * ph[0], p[0][1] - k[0] * ph[1]],
             [p[1][0] - k[1] * ph[0], p[1][1] - k[1] * ph[1]],
@@ -261,18 +314,18 @@ class RateEstimator:
     def as_dict(self) -> dict:
         return {
             "version": self.VERSION,
-            "initial": [self.initial.heating_rate, self.initial.cooling_rate],
-            "rates": [self.heating_rate, self.cooling_rate],
+            "initial": list(self._scale),
+            "coefficients": [self.heating_coefficient, self.cooling_coefficient],
             "p": self.p,
         }
 
     def restore(self, data: dict) -> None:
-        """Restore saved state, unless the configured rates have changed since."""
+        """Restore saved state, unless the configured coefficients have changed since."""
         if data.get("version") != self.VERSION:
             return
-        if data.get("initial") != [self.initial.heating_rate, self.initial.cooling_rate]:
+        if data.get("initial") != list(self._scale):
             return
-        self.heating_rate, self.cooling_rate = data["rates"]
+        self.heating_coefficient, self.cooling_coefficient = data["coefficients"]
         self.p = data["p"]
 
 

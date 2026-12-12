@@ -13,12 +13,12 @@ from .const import (
     CONF_ADAPTIVE,
     CONF_COLD_TOLERANCE,
     CONF_CONTROL,
-    CONF_COOLING_RATE,
+    CONF_COOLING_COEFFICIENT,
     CONF_DEAD_TIME,
     CONF_FLOOR_HEATING,
     CONF_FLOOR_TEMP,
     CONF_GROUPS,
-    CONF_HEATING_RATE,
+    CONF_HEATING_COEFFICIENT,
     CONF_HOT_TOLERANCE,
     CONF_IEEE,
     CONF_INFLOW_TEMP,
@@ -37,6 +37,7 @@ from .const import (
     CONF_OUTFLOW_TEMP,
     CONF_REMOTES,
     CONF_REVERSE_FLOW_MARGIN,
+    CONF_ROOM_TEMP,
     CONF_SENSOR,
     CONF_SETPOINT,
     CONF_SUNRISE_OFFSET,
@@ -62,13 +63,20 @@ from .const import (
 )
 from .lights import LightControl, MotionSensor, StyrbarRemote
 
-RATE = vol.All(vol.Coerce(float), vol.Range(min=0, min_included=False))
+COEFFICIENT = vol.All(vol.Coerce(float), vol.Range(min=0, min_included=False))
 
 
 def _validate_predictive(conf: ConfigType) -> ConfigType:
-    """Predictive control needs the floor model."""
+    """Predictive control needs the floor model and its inputs."""
     if conf[CONF_CONTROL] == CONTROL_PREDICTIVE:
-        model_keys = (CONF_DEAD_TIME, CONF_LAG, CONF_HEATING_RATE, CONF_COOLING_RATE)
+        model_keys = (
+            CONF_INFLOW_TEMP,
+            CONF_ROOM_TEMP,
+            CONF_DEAD_TIME,
+            CONF_LAG,
+            CONF_HEATING_COEFFICIENT,
+            CONF_COOLING_COEFFICIENT,
+        )
         if missing := [key for key in model_keys if key not in conf]:
             raise vol.Invalid(f"predictive control requires {', '.join(missing)}")
     return conf
@@ -82,6 +90,7 @@ FLOOR_HEATING_SCHEMA = vol.Schema(
         vol.Required(CONF_VALVE): cv.entity_domain("valve"),
         vol.Inclusive(CONF_INFLOW_TEMP, "flow"): cv.entity_domain("sensor"),
         vol.Inclusive(CONF_OUTFLOW_TEMP, "flow"): cv.entity_domain("sensor"),
+        vol.Optional(CONF_ROOM_TEMP): cv.entity_domain("sensor"),
         vol.Optional(CONF_SETPOINT, default=DEFAULT_SETPOINT): vol.Coerce(float),
         vol.Optional(CONF_MIN_TEMP, default=DEFAULT_MIN_TEMP): vol.Coerce(float),
         vol.Optional(CONF_MAX_TEMP, default=DEFAULT_MAX_TEMP): vol.Coerce(float),
@@ -99,8 +108,8 @@ FLOOR_HEATING_SCHEMA = vol.Schema(
         ),
         vol.Optional(CONF_DEAD_TIME): cv.time_period,
         vol.Optional(CONF_LAG): cv.time_period,
-        vol.Optional(CONF_HEATING_RATE): RATE,
-        vol.Optional(CONF_COOLING_RATE): RATE,
+        vol.Optional(CONF_HEATING_COEFFICIENT): COEFFICIENT,
+        vol.Optional(CONF_COOLING_COEFFICIENT): COEFFICIENT,
         vol.Optional(
             CONF_MIN_SWITCH_INTERVAL, default=DEFAULT_MIN_SWITCH_INTERVAL
         ): cv.time_period,

@@ -35,7 +35,8 @@ ulstruplund:
 | `name` | `id` | Display name |
 | `floor_temp` | required | Floor temperature sensor |
 | `valve` | required | On/off valve |
-| `inflow_temp`, `outflow_temp` | none | Both or neither; enables reverse-flow and cold-inflow protection |
+| `inflow_temp`, `outflow_temp` | none | Both or neither; enables reverse-flow and cold-inflow protection. Inflow is required for predictive control |
+| `room_temp` | none | Room temperature sensor, required for predictive control |
 | `setpoint` | 32.0 | Initial setpoint (restored value wins after first start) |
 | `min_temp` / `max_temp` | 15.0 / 35.0 | Setpoint range in the UI |
 | `cold_tolerance` | 0.5 | Open when floor is this much below setpoint |
@@ -43,9 +44,9 @@ ulstruplund:
 | `reverse_flow_margin` | 0.5 | Close when outflow exceeds inflow by more than this (5-minute averages) |
 | `control` | `hysteresis` | `hysteresis` or `predictive` (see below) |
 | `dead_time`, `lag` | | Floor model, required for predictive control |
-| `heating_rate`, `cooling_rate` | | Floor model (°C/h), required for predictive control |
+| `heating_coefficient`, `cooling_coefficient` | | Floor model (per hour), required for predictive control |
 | `min_switch_interval` | 00:30:00 | Predictive control: minimum time between valve changes |
-| `adaptive` | true | Predictive control: keep estimating heating/cooling rates |
+| `adaptive` | true | Predictive control: keep estimating the heating/cooling coefficients |
 
 The valve is closed when the thermostat is off or the floor sensor has been
 unavailable for 5 minutes (sensors are often briefly unavailable after a
@@ -62,42 +63,58 @@ floor keeps cooling until the warm water has heated it up. With hysteresis
 control, this makes the temperature overshoot and undershoot.
 
 Predictive control forecasts the floor temperature with a simple model of the
-floor, taking the valve's recent history into account:
+floor, taking the valve's recent history and the inflow and room temperatures
+into account:
 
 - the open valve is closed when the temperature would rise to more than
   `hot_tolerance` above the setpoint even if the valve is closed now, and
 - the closed valve is opened when the temperature would drop to
   `cold_tolerance` below the setpoint even if the valve is opened now.
 
-The model: the valve's effect is delayed by `dead_time` and smoothed by a
-first-order `lag`. With the valve fully open, the floor heats up with
-`heating_rate`; with the valve closed, it cools with `cooling_rate` (°C/h).
-These can be estimated from the floor temperature and valve history.
+The model: while the valve is open, the water heats the floor in proportion
+to how much warmer the inflow is than the floor. That heat is delayed by
+`dead_time` and smoothed by a first-order `lag`, and heats the floor by
+`heating_coefficient` °C/h per °C. The floor loses heat to the room by
+`cooling_coefficient` °C/h per °C it is warmer than the room:
+
+    dT/dt = heating_coefficient * lag(valve * (T_inflow - T), delayed by dead_time)
+            - cooling_coefficient * (T - T_room)
+
+So with the inflow 6 °C warmer than the floor and the floor 11 °C warmer than
+the room, coefficients 0.09 and 0.035 give 0.54 °C/h heating with the valve
+open for long, and 0.385 °C/h cooling. The forecast assumes the inflow and room
+temperatures stay at their 30-minute average. These parameters can be
+estimated from the history of the floor, inflow and room temperatures and the
+valve.
 
 ```yaml
+      inflow_temp: sensor.office_rtd_floor_inflow_temperature
+      room_temp: sensor.office_rtd_room_temperature
       cold_tolerance: 0.1
       hot_tolerance: 0.1
       control: predictive
-      dead_time: "00:45:00"
-      lag: "00:30:00"
-      heating_rate: 0.55
-      cooling_rate: 0.38
+      dead_time: "00:30:00"
+      lag: "00:50:00"
+      heating_coefficient: 0.11
+      cooling_coefficient: 0.044
 ```
 
 The `forecast_max_if_closed` and `forecast_min_if_open` attributes show the
-current forecast. The valve history is kept across restarts. Safety closing
-(thermostat off, sensor unavailable, reverse flow, cold inflow) ignores
-`min_switch_interval`.
+current forecast. The valve, floor, inflow and room temperature history is
+kept across restarts. Without a known inflow or room temperature (e.g. both
+sensors unavailable for 30 minutes), it falls back to hysteresis control.
+Safety closing (thermostat off, sensor unavailable, reverse flow, cold inflow)
+ignores `min_switch_interval`.
 
-With `adaptive` (the default), the heating and cooling rates are
-continuously re-estimated from the floor temperature and valve history, so
-they follow e.g. changes in the weather: every 30 minutes, the temperature
-change over the last 2 hours is compared with the heat that reached the floor
-according to the model. The configured rates are the starting point, and the
-estimates are kept within half to twice them. Changing the configured rates
-restarts the estimation. The `estimated_heating_rate` and
-`estimated_cooling_rate` attributes show the current estimates. `dead_time`
-and `lag` are not estimated.
+With `adaptive` (the default), the heating and cooling coefficients are
+continuously re-estimated, so they follow e.g. changes in the weather: every
+30 minutes, the temperature change over the last 2 hours is compared with the
+heat that reached the floor and the heat lost to the room according to the
+model. The configured coefficients are the starting point, and the estimates
+are kept within half to twice them. Changing the configured coefficients
+restarts the estimation. The `estimated_heating_coefficient` and
+`estimated_cooling_coefficient` attributes show the current estimates.
+`dead_time` and `lag` are not estimated.
 
 ## Lights
 

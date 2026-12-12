@@ -41,10 +41,10 @@ from .const import (
     CONF_ADAPTIVE,
     CONF_COLD_TOLERANCE,
     CONF_CONTROL,
-    CONF_COOLING_RATE,
+    CONF_COOLING_COEFFICIENT,
     CONF_DEAD_TIME,
     CONF_FLOOR_TEMP,
-    CONF_HEATING_RATE,
+    CONF_HEATING_COEFFICIENT,
     CONF_HOT_TOLERANCE,
     CONF_INFLOW_TEMP,
     CONF_LAG,
@@ -53,6 +53,7 @@ from .const import (
     CONF_MIN_TEMP,
     CONF_OUTFLOW_TEMP,
     CONF_REVERSE_FLOW_MARGIN,
+    CONF_ROOM_TEMP,
     CONF_SETPOINT,
     CONF_VALVE,
     CONTROL_PREDICTIVE,
@@ -63,6 +64,7 @@ from .floor_model import (
     STEP,
     FloorModel,
     History,
+    Measurements,
     RateEstimator,
     forecast,
     time_weighted_mean,
@@ -76,6 +78,16 @@ SENSOR_GRACE = timedelta(minutes=5)
 # flow check. The sensors update a moment apart, so a quick inflow drop looks
 # like reverse flow until the outflow sensor catches up.
 FLOW_WINDOW = timedelta(minutes=5)
+# The forecast assumes the inflow and room temperatures stay at their mean over
+# this window
+INPUT_WINDOW = timedelta(minutes=30)
+# Histories kept across restarts: (key in the saved data, Measurements field)
+SAVED_HISTORIES = (
+    ("valve_history", "valves"),
+    ("floor_temp_history", "floor"),
+    ("inflow_history", "inflow"),
+    ("room_temp_history", "room"),
+)
 
 
 async def async_setup_platform(
@@ -110,6 +122,7 @@ class FloorThermostat(ClimateEntity, RestoreEntity):
         self._valve_entity: str = conf[CONF_VALVE]
         self._inflow_entity: str | None = conf.get(CONF_INFLOW_TEMP)
         self._outflow_entity: str | None = conf.get(CONF_OUTFLOW_TEMP)
+        self._room_entity: str | None = conf.get(CONF_ROOM_TEMP)
         self._cold_tolerance: float = conf[CONF_COLD_TOLERANCE]
         self._hot_tolerance: float = conf[CONF_HOT_TOLERANCE]
         self._reverse_flow_margin: float = conf[CONF_REVERSE_FLOW_MARGIN]
@@ -124,18 +137,16 @@ class FloorThermostat(ClimateEntity, RestoreEntity):
             self._model = FloorModel(
                 dead_time=conf[CONF_DEAD_TIME],
                 lag=conf[CONF_LAG],
-                heating_rate=conf[CONF_HEATING_RATE],
-                cooling_rate=conf[CONF_COOLING_RATE],
+                heating_coefficient=conf[CONF_HEATING_COEFFICIENT],
+                cooling_coefficient=conf[CONF_COOLING_COEFFICIENT],
             )
         self._min_switch_interval = conf[CONF_MIN_SWITCH_INTERVAL]
-        self._valves: History[bool] = History()
+        self._measured = Measurements()
         self._estimator: RateEstimator | None = None
         if self._model is not None and conf[CONF_ADAPTIVE]:
             self._estimator = RateEstimator(self._model)
-        self._temps: History[float | None] = History()
         self._last_sample: datetime | None = None
         self._floor_unavailable_since: datetime | None = None
-        self._inflow: History[float | None] = History()
         self._outflow: History[float | None] = History()
 
     async def async_added_to_hass(self) -> None:
@@ -148,15 +159,16 @@ class FloorThermostat(ClimateEntity, RestoreEntity):
                 self._attr_hvac_mode = HVACMode(last_state.state)
         if (extra := await self.async_get_last_extra_data()) is not None:
             data = extra.as_dict()
-            self._valves = _parse_history(data.get("valve_history", []))
-            self._temps = _parse_history(data.get("floor_temp_history", []))
+            for key, history in SAVED_HISTORIES:
+                if key in data:
+                    setattr(self._measured, history, _parse_history(data[key]))
             if self._estimator is not None and "estimator" in data:
                 self._estimator.restore(data["estimator"])
         if (state := self.hass.states.get(self._valve_entity)) is not None:
             self._record_valve(state.state, state.last_changed)
         if (state := self.hass.states.get(self._floor_temp_entity)) is not None:
-            self._temps.add(state.last_changed, self.current_temperature)
-        for entity, history in self._flow_histories:
+            self._measured.floor.add(state.last_changed, self.current_temperature)
+        for entity, history in self._sensor_histories:
             if (state := self.hass.states.get(entity)) is not None:
                 history.add(state.last_changed, self._float_state(entity))
 
@@ -177,8 +189,8 @@ class FloorThermostat(ClimateEntity, RestoreEntity):
     @property
     def extra_restore_state_data(self) -> ExtraStoredData:
         data: dict[str, Any] = {
-            "valve_history": _dump_history(self._valves),
-            "floor_temp_history": _dump_history(self._temps),
+            key: _dump_history(getattr(self._measured, history))
+            for key, history in SAVED_HISTORIES
         }
         if self._estimator is not None:
             data["estimator"] = self._estimator.as_dict()
@@ -193,17 +205,19 @@ class FloorThermostat(ClimateEntity, RestoreEntity):
                 self._valve_entity,
                 self._inflow_entity,
                 self._outflow_entity,
+                self._room_entity,
             )
             if entity is not None
         ]
 
     @property
-    def _flow_histories(self) -> list[tuple[str, History[float | None]]]:
+    def _sensor_histories(self) -> list[tuple[str, History[float | None]]]:
         return [
             (entity, history)
             for entity, history in (
-                (self._inflow_entity, self._inflow),
+                (self._inflow_entity, self._measured.inflow),
                 (self._outflow_entity, self._outflow),
+                (self._room_entity, self._measured.room),
             )
             if entity is not None
         ]
@@ -226,6 +240,7 @@ class FloorThermostat(ClimateEntity, RestoreEntity):
             "valve": self._valve_entity,
             "inflow_temperature": self._float_state(self._inflow_entity),
             "outflow_temperature": self._float_state(self._outflow_entity),
+            "room_temperature": self._float_state(self._room_entity),
             "control_reason": self._decision.reason if self._decision else None,
             **(
                 {
@@ -237,8 +252,12 @@ class FloorThermostat(ClimateEntity, RestoreEntity):
             ),
             **(
                 {
-                    "estimated_heating_rate": round(self._estimator.heating_rate, 3),
-                    "estimated_cooling_rate": round(self._estimator.cooling_rate, 3),
+                    "estimated_heating_coefficient": round(
+                        self._estimator.heating_coefficient, 4
+                    ),
+                    "estimated_cooling_coefficient": round(
+                        self._estimator.cooling_coefficient, 4
+                    ),
                 }
                 if self._estimator
                 else {}
@@ -265,8 +284,8 @@ class FloorThermostat(ClimateEntity, RestoreEntity):
         if event.data["entity_id"] == self._floor_temp_entity and (
             new_state := event.data["new_state"]
         ):
-            self._temps.add(new_state.last_changed, self.current_temperature)
-        for entity, history in self._flow_histories:
+            self._measured.floor.add(new_state.last_changed, self.current_temperature)
+        for entity, history in self._sensor_histories:
             if event.data["entity_id"] == entity and (
                 new_state := event.data["new_state"]
             ):
@@ -280,37 +299,52 @@ class FloorThermostat(ClimateEntity, RestoreEntity):
             or now - self._last_sample >= RateEstimator.INTERVAL
         ):
             self._last_sample = now
-            if self._estimator.sample(self._valves, self._temps, now):
+            if self._estimator.sample(self._measured, now):
                 _LOGGER.debug(
-                    "%s: estimated heating %.3f, cooling %.3f °C/h",
+                    "%s: estimated heating %.4f, cooling %.4f per hour",
                     self.entity_id,
-                    self._estimator.heating_rate,
-                    self._estimator.cooling_rate,
+                    self._estimator.heating_coefficient,
+                    self._estimator.cooling_coefficient,
                 )
         self.hass.async_create_task(self._async_control())
 
     def _record_valve(self, state: str, when: datetime) -> None:
         if state in (ValveState.OPEN, ValveState.OPENING):
-            self._valves.add(when, True)
+            self._measured.valves.add(when, True)
         elif state in (ValveState.CLOSED, ValveState.CLOSING):
-            self._valves.add(when, False)
+            self._measured.valves.add(when, False)
 
-    def _make_forecast(self, floor_temp: float | None) -> Forecast | None:
+    def _prune(self, now: datetime) -> None:
+        """Forget history that is no longer needed."""
+        self._outflow.prune(now - FLOW_WINDOW)
+        if self._model is None:
+            self._measured.prune(now - max(FLOW_WINDOW, INPUT_WINDOW))
+            return
+        # The estimator's window, or the time since the last valve change, plus
+        # the model's memory before that
+        keep = max(self._min_switch_interval, RateEstimator.WINDOW, INPUT_WINDOW)
+        self._measured.prune(now - self._model.memory - keep)
+
+    def _make_forecast(self, now: datetime, floor_temp: float | None) -> Forecast | None:
         if self._model is None or floor_temp is None:
             return None
         model = self._estimator.model if self._estimator else self._model
-        now = dt_util.utcnow()
-        keep = max(self._min_switch_interval, RateEstimator.WINDOW)
-        self._valves.prune(now - model.memory - keep)
-        self._temps.prune(now - RateEstimator.WINDOW)
-        valve_open = self._valves.state_at(now)
-        if valve_open is None:
+        valve_open = self._measured.valves.state_at(now)
+        inflow_temp = time_weighted_mean(self._measured.inflow, now - INPUT_WINDOW, now)
+        room_temp = time_weighted_mean(self._measured.room, now - INPUT_WINDOW, now)
+        if valve_open is None or inflow_temp is None or room_temp is None:
             return None
-        last_change = self._valves.last_change
+        last_change = self._measured.valves.last_change
+
+        def run(assume_open: bool) -> tuple[float, float]:
+            return forecast(
+                model, self._measured, now, floor_temp, inflow_temp, room_temp, assume_open
+            )
+
         return Forecast(
             valve_open=valve_open,
-            max_if_closed=forecast(model, self._valves, now, floor_temp, False)[1],
-            min_if_open=forecast(model, self._valves, now, floor_temp, True)[0],
+            max_if_closed=run(False)[1],
+            min_if_open=run(True)[0],
             can_switch=last_change is None
             or now - last_change >= self._min_switch_interval,
         )
@@ -322,11 +356,10 @@ class FloorThermostat(ClimateEntity, RestoreEntity):
                 self._floor_unavailable_since = now
         else:
             self._floor_unavailable_since = None
-        for _, history in self._flow_histories:
-            history.prune(now - FLOW_WINDOW)
-        inflow_temp = time_weighted_mean(self._inflow, now - FLOW_WINDOW, now)
+        self._prune(now)
+        inflow_temp = time_weighted_mean(self._measured.inflow, now - FLOW_WINDOW, now)
         outflow_temp = time_weighted_mean(self._outflow, now - FLOW_WINDOW, now)
-        self._forecast = self._make_forecast(self.current_temperature)
+        self._forecast = self._make_forecast(now, self.current_temperature)
         decision = decide(
             enabled=self._attr_hvac_mode == HVACMode.HEAT,
             setpoint=self._attr_target_temperature,

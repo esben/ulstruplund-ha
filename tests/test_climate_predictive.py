@@ -20,6 +20,9 @@ from custom_components.ulstruplund.const import DOMAIN
 ENTITY = "climate.office_floor_loop_2"
 FLOOR = "sensor.floor_2"
 VALVE = "valve.loop_2"
+INFLOW = "sensor.inflow"
+OUTFLOW = "sensor.outflow"
+ROOM = "sensor.room"
 
 CONFIG = {
     DOMAIN: {
@@ -29,14 +32,17 @@ CONFIG = {
                 "name": "Office floor loop 2",
                 "floor_temp": FLOOR,
                 "valve": VALVE,
+                "inflow_temp": INFLOW,
+                "outflow_temp": OUTFLOW,
+                "room_temp": ROOM,
                 "setpoint": 32.0,
                 "cold_tolerance": 0.1,
                 "hot_tolerance": 0.1,
                 "control": "predictive",
                 "dead_time": "00:45:00",
                 "lag": "00:30:00",
-                "heating_rate": 0.55,
-                "cooling_rate": 0.38,
+                "heating_coefficient": 0.09,
+                "cooling_coefficient": 0.035,
             }
         ]
     }
@@ -44,10 +50,14 @@ CONFIG = {
 
 
 async def setup(hass: HomeAssistant, freezer: FrozenDateTimeFactory, *, floor: str,
-                valve: str, valve_since: timedelta = timedelta(hours=6)):
+                valve: str, valve_since: timedelta = timedelta(hours=6),
+                room: str = "21.0"):
     """Set up with the valve in a state for valve_since."""
     freezer.move_to(dt_util.utcnow() - valve_since)
     hass.states.async_set(VALVE, valve)
+    hass.states.async_set(INFLOW, "38.0")
+    hass.states.async_set(OUTFLOW, "33.0")
+    hass.states.async_set(ROOM, room)
     freezer.move_to(dt_util.utcnow() + valve_since)
     hass.states.async_set(FLOOR, floor)
     open_calls = async_mock_service(hass, "valve", "open_valve")
@@ -143,27 +153,45 @@ async def test_valve_history_restored(hass, freezer):
     assert close_calls
 
 
-async def test_predictive_requires_model(hass):
+@pytest.mark.parametrize("key", ["lag", "heating_coefficient", "room_temp"])
+async def test_predictive_requires_model(hass, key):
     config = {DOMAIN: {"floor_heating": [dict(CONFIG[DOMAIN]["floor_heating"][0])]}}
-    del config[DOMAIN]["floor_heating"][0]["lag"]
+    del config[DOMAIN]["floor_heating"][0][key]
     assert not await async_setup_component(hass, DOMAIN, config)
 
 
-async def test_rates_estimated(hass, freezer, hass_storage):
+async def test_forecast_follows_inflow(hass, freezer):
+    await setup(hass, freezer, floor="31.9", valve="open")
+    forecast = hass.states.get(ENTITY).attributes["forecast_max_if_closed"]
+    # The heat on its way depends on the inflow temperature (30 minute mean)
+    hass.states.async_set(INFLOW, "42.0")
+    await tick(hass, freezer, 30)
+    assert hass.states.get(ENTITY).attributes["forecast_max_if_closed"] > forecast + 0.05
+
+
+async def test_no_forecast_without_room_temp(hass, freezer):
+    await setup(hass, freezer, floor="32.0", valve="closed", room="unavailable")
+    # Falls back to hysteresis control
+    state = hass.states.get(ENTITY)
+    assert "forecast_min_if_open" not in state.attributes
+    assert state.attributes["control_reason"] == "within_hysteresis"
+
+
+async def test_coefficients_estimated(hass, freezer, hass_storage):
     open_calls, close_calls = await setup(hass, freezer, floor="31.9", valve="closed")
     state = hass.states.get(ENTITY)
-    assert state.attributes["estimated_heating_rate"] == 0.55
-    assert state.attributes["estimated_cooling_rate"] == 0.38
+    assert state.attributes["estimated_heating_coefficient"] == 0.09
+    assert state.attributes["estimated_cooling_coefficient"] == 0.035
 
     # Valve stays closed (mocked) while the floor cools faster than modelled:
-    # 0.6 °C/h instead of 0.38
+    # 0.6 °C/h instead of about 0.035 * (31.9 - 21) = 0.38
     temp = 31.9
     for _ in range(4 * 6):
         await tick(hass, freezer, 10)
         temp -= 0.1
         hass.states.async_set(FLOOR, f"{temp:.1f}")
         await hass.async_block_till_done()
-    assert hass.states.get(ENTITY).attributes["estimated_cooling_rate"] > 0.45
+    assert hass.states.get(ENTITY).attributes["estimated_cooling_coefficient"] > 0.042
 
     # The state saved for restarts is JSON serializable and has it all
     await async_get_restore_state(hass).async_dump_states()
@@ -172,9 +200,11 @@ async def test_rates_estimated(hass, freezer, hass_storage):
         for entry in hass_storage["core.restore_state"]["data"]
         if entry["state"]["entity_id"] == ENTITY
     )
-    assert saved["estimator"]["rates"][1] > 0.45
+    assert saved["estimator"]["coefficients"][1] > 0.042
     assert saved["valve_history"][-1][1] is False
     assert saved["floor_temp_history"][-1][1] == pytest.approx(29.5)
+    assert saved["inflow_history"][-1][1] == 38.0
+    assert saved["room_temp_history"][-1][1] == 21.0
 
 
 async def test_estimator_restored(hass, freezer):
@@ -187,10 +217,10 @@ async def test_estimator_restored(hass, freezer):
                     "valve_history": [],
                     "floor_temp_history": [],
                     "estimator": {
-                        "version": 2,
-                        "initial": [0.55, 0.38],
-                        "rates": [0.6, 0.42],
-                        "p": [[0.001, 0.0], [0.0, 0.001]],
+                        "version": 3,
+                        "initial": [0.09, 0.035],
+                        "coefficients": [0.1, 0.04],
+                        "p": [[1e-5, 0.0], [0.0, 1e-5]],
                     },
                 },
             )
@@ -198,8 +228,8 @@ async def test_estimator_restored(hass, freezer):
     )
     await setup(hass, freezer, floor="32.0", valve="closed")
     state = hass.states.get(ENTITY)
-    assert state.attributes["estimated_heating_rate"] == 0.6
-    assert state.attributes["estimated_cooling_rate"] == 0.42
+    assert state.attributes["estimated_heating_coefficient"] == 0.1
+    assert state.attributes["estimated_cooling_coefficient"] == 0.04
 
 
 async def test_not_adaptive(hass, freezer):
@@ -208,4 +238,4 @@ async def test_not_adaptive(hass, freezer):
     hass.states.async_set(FLOOR, "32.0")
     assert await async_setup_component(hass, DOMAIN, {DOMAIN: {"floor_heating": [conf]}})
     await hass.async_block_till_done()
-    assert "estimated_heating_rate" not in hass.states.get(ENTITY).attributes
+    assert "estimated_heating_coefficient" not in hass.states.get(ENTITY).attributes
