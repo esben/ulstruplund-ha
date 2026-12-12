@@ -23,6 +23,7 @@ VALVE = "valve.loop_2"
 INFLOW = "sensor.inflow"
 OUTFLOW = "sensor.outflow"
 ROOM = "sensor.room"
+ADVICE = "sensor.floor_inflow_advice"
 
 CONFIG = {
     DOMAIN: {
@@ -239,3 +240,31 @@ async def test_not_adaptive(hass, freezer):
     assert await async_setup_component(hass, DOMAIN, {DOMAIN: {"floor_heating": [conf]}})
     await hass.async_block_till_done()
     assert "estimated_heating_coefficient" not in hass.states.get(ENTITY).attributes
+
+
+async def test_required_inflow_and_advice(hass, freezer):
+    await setup(hass, freezer, floor="32.0", valve="closed")
+    # 32 + 0.035 * (32 - 21) / (0.8 * 0.09)
+    assert hass.states.get(ENTITY).attributes["required_inflow_temperature"] == 37.3
+    await tick(hass, freezer, 60)
+    state = hass.states.get(ADVICE)
+    assert state.state == "ok"
+    assert state.attributes["required_inflow_temperature"] == 37.3
+    assert state.attributes["suggested_inflow_temperature"] == 38.3
+    assert state.attributes["inflow_temperature"] == 38.0
+    assert state.attributes["limiting_thermostat"] == ENTITY
+
+    hass.states.async_set(INFLOW, "36.5")
+    await tick(hass, freezer, 60)
+    state = hass.states.get(ADVICE)
+    assert state.state == "raise"
+    assert state.attributes["change"] == 2.0
+
+    # Thermostat off: no requirement
+    await hass.services.async_call(
+        "climate", "set_hvac_mode", {"entity_id": ENTITY, "hvac_mode": "off"},
+        blocking=True,
+    )
+    await tick(hass, freezer, 1)
+    assert hass.states.get(ENTITY).attributes["required_inflow_temperature"] is None
+    assert hass.states.get(ADVICE).attributes["required_inflow_temperature"] is None

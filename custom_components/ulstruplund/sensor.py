@@ -1,15 +1,22 @@
-"""Sensors showing (and persisting) the state of light controls."""
+"""Sensors showing (and persisting) the state of light controls, and advice
+on the floor heating inflow temperature."""
 
+from datetime import datetime
 from typing import Any
 
+from homeassistant.components.climate import HVACMode
 from homeassistant.components.sensor import SensorDeviceClass, SensorEntity
-from homeassistant.core import HomeAssistant
+from homeassistant.const import Platform
+from homeassistant.core import HomeAssistant, callback
+from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
+from homeassistant.helpers.event import async_track_time_interval
 from homeassistant.helpers.restore_state import RestoreEntity
 from homeassistant.helpers.typing import ConfigType, DiscoveryInfoType
 from homeassistant.util import dt as dt_util
 
 from .const import DOMAIN
+from .inflow_advice import Advice, InflowAdvisor, Sample
 from .light_control import Mode
 from .lights import LightControl
 
@@ -23,10 +30,16 @@ async def async_setup_platform(
     async_add_entities: AddEntitiesCallback,
     discovery_info: DiscoveryInfoType | None = None,
 ) -> None:
-    """Set up light control sensors from the integration's YAML config."""
+    """Set up sensors from the integration's YAML config."""
     if discovery_info is None:
         return
-    async_add_entities(LightControlSensor(control) for control in discovery_info)
+    async_add_entities(
+        [LightControlSensor(control) for control in discovery_info["lights"]]
+        + [
+            InflowAdviceSensor(inflow, thermostats)
+            for inflow, thermostats in discovery_info["inflows"].items()
+        ]
+    )
 
 
 class LightControlSensor(SensorEntity, RestoreEntity):
@@ -66,4 +79,98 @@ class LightControlSensor(SensorEntity, RestoreEntity):
             ATTR_MANUAL: controller.manual,
             ATTR_TIMEOUT: controller.timeout.isoformat() if controller.timeout else None,
             "motion_detected": controller.motion_detected,
+        }
+
+
+class InflowAdviceSensor(SensorEntity, RestoreEntity):
+    """Advises to raise or lower the inflow temperature of the floor loops.
+
+    The required inflow temperature is the highest one required by the floor
+    thermostats sharing the inflow sensor that are on.
+    """
+
+    _attr_should_poll = False
+    _attr_device_class = SensorDeviceClass.ENUM
+    _attr_options = [advice.value for advice in Advice]
+
+    def __init__(self, inflow_entity: str, thermostat_ids: list[str]) -> None:
+        self._inflow_entity = inflow_entity
+        self._unique_ids = [f"{DOMAIN}_floor_{id_}" for id_ in thermostat_ids]
+        object_id = inflow_entity.split(".", 1)[1]
+        self._attr_unique_id = f"{DOMAIN}_inflow_advice_{object_id}"
+        self._attr_name = "Floor inflow advice"
+        self._advisor = InflowAdvisor()
+        self._required: float | None = None
+        self._limiting: str | None = None
+
+    async def async_added_to_hass(self) -> None:
+        await super().async_added_to_hass()
+        if (last_state := await self.async_get_last_state()) is not None and (
+            last_state.state in self._attr_options
+        ):
+            self._advisor.advice = Advice(last_state.state)
+        self.async_on_remove(
+            async_track_time_interval(
+                self.hass, self._async_tick, InflowAdvisor.INTERVAL, cancel_on_shutdown=True
+            )
+        )
+
+    @callback
+    def _async_tick(self, now: datetime) -> None:
+        self._required, self._limiting = self._required_inflow()
+        inflow = self._float_state(self._inflow_entity)
+        if self._required is not None and inflow is not None:
+            self._advisor.add(Sample(now, inflow, self._required))
+        self._advisor.update(now)
+        self.async_write_ha_state()
+
+    def _required_inflow(self) -> tuple[float | None, str | None]:
+        """Highest required inflow temperature, and the thermostat requiring it."""
+        registry = er.async_get(self.hass)
+        best: tuple[float | None, str | None] = (None, None)
+        for unique_id in self._unique_ids:
+            entity_id = registry.async_get_entity_id(Platform.CLIMATE, DOMAIN, unique_id)
+            if entity_id is None or (state := self.hass.states.get(entity_id)) is None:
+                continue
+            required = state.attributes.get("required_inflow_temperature")
+            if state.state != HVACMode.HEAT or required is None:
+                continue
+            if best[0] is None or required > best[0]:
+                best = (required, entity_id)
+        return best
+
+    def _float_state(self, entity_id: str) -> float | None:
+        state = self.hass.states.get(entity_id)
+        try:
+            return float(state.state) if state is not None else None
+        except ValueError:
+            return None
+
+    @property
+    def native_value(self) -> str:
+        return self._advisor.advice
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any]:
+        now = dt_util.utcnow()
+        inflow = self._advisor.inflow(now)
+        suggested = (
+            self._required + InflowAdvisor.TARGET_MARGIN
+            if self._required is not None
+            else None
+        )
+        return {
+            "inflow_sensor": self._inflow_entity,
+            "inflow_temperature": round(inflow, 1) if inflow is not None else None,
+            "required_inflow_temperature": self._required,
+            "suggested_inflow_temperature": (
+                round(suggested, 1) if suggested is not None else None
+            ),
+            # Rounded to 0.5 °C, as that is about what can be set by hand
+            "change": (
+                round((suggested - inflow) * 2) / 2
+                if suggested is not None and inflow is not None
+                else None
+            ),
+            "limiting_thermostat": self._limiting,
         }

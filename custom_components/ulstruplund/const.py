@@ -33,6 +33,9 @@ DEFAULT_COLD_TOLERANCE = 0.5
 DEFAULT_HOT_TOLERANCE = 0.0
 DEFAULT_REVERSE_FLOW_MARGIN = 0.5
 DEFAULT_MIN_SWITCH_INTERVAL = timedelta(minutes=30)
+# The required inflow temperature is the one at which the valve must be open
+# this fraction of the time to hold the setpoint
+INFLOW_ADVICE_DUTY = 0.8
 
 CONF_LIGHTS = "lights"
 CONF_LIGHT = "light"

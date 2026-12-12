@@ -58,6 +58,7 @@ from .const import (
     CONF_VALVE,
     CONTROL_PREDICTIVE,
     DOMAIN,
+    INFLOW_ADVICE_DUTY,
 )
 from .floor_control import Decision, Forecast, ValveCommand, decide
 from .floor_model import (
@@ -67,6 +68,7 @@ from .floor_model import (
     Measurements,
     RateEstimator,
     forecast,
+    required_inflow,
     time_weighted_mean,
 )
 
@@ -132,6 +134,7 @@ class FloorThermostat(ClimateEntity, RestoreEntity):
         self._attr_hvac_mode = HVACMode.HEAT
         self._decision: Decision | None = None
         self._forecast: Forecast | None = None
+        self._required_inflow: float | None = None
         self._model: FloorModel | None = None
         if conf[CONF_CONTROL] == CONTROL_PREDICTIVE:
             self._model = FloorModel(
@@ -241,6 +244,9 @@ class FloorThermostat(ClimateEntity, RestoreEntity):
             "inflow_temperature": self._float_state(self._inflow_entity),
             "outflow_temperature": self._float_state(self._outflow_entity),
             "room_temperature": self._float_state(self._room_entity),
+            "required_inflow_temperature": (
+                round(self._required_inflow, 1) if self._required_inflow else None
+            ),
             "control_reason": self._decision.reason if self._decision else None,
             **(
                 {
@@ -349,6 +355,18 @@ class FloorThermostat(ClimateEntity, RestoreEntity):
             or now - last_change >= self._min_switch_interval,
         )
 
+    def _make_required_inflow(self, now: datetime) -> float | None:
+        """Inflow temperature needed to hold the setpoint, with some headroom."""
+        if self._model is None or self._attr_hvac_mode != HVACMode.HEAT:
+            return None
+        room_temp = time_weighted_mean(self._measured.room, now - INPUT_WINDOW, now)
+        if room_temp is None:
+            return None
+        model = self._estimator.model if self._estimator else self._model
+        return required_inflow(
+            model, self._attr_target_temperature, room_temp, INFLOW_ADVICE_DUTY
+        )
+
     async def _async_control(self) -> None:
         now = dt_util.utcnow()
         if self.current_temperature is None:
@@ -360,6 +378,7 @@ class FloorThermostat(ClimateEntity, RestoreEntity):
         inflow_temp = time_weighted_mean(self._measured.inflow, now - FLOW_WINDOW, now)
         outflow_temp = time_weighted_mean(self._outflow, now - FLOW_WINDOW, now)
         self._forecast = self._make_forecast(now, self.current_temperature)
+        self._required_inflow = self._make_required_inflow(now)
         decision = decide(
             enabled=self._attr_hvac_mode == HVACMode.HEAT,
             setpoint=self._attr_target_temperature,

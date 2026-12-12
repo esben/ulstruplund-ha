@@ -229,10 +229,19 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
         MotionSensor(hass, motion, [lights[light] for light in motion[CONF_LIGHTS]])
         for motion in conf[CONF_MOTION_SENSORS]
     ]
-    if lights:
+    # One inflow advice sensor per inflow sensor shared by predictive loops
+    inflows: dict[str, list[str]] = {}
+    for floor in conf[CONF_FLOOR_HEATING]:
+        if floor[CONF_CONTROL] == CONTROL_PREDICTIVE:
+            inflows.setdefault(floor[CONF_INFLOW_TEMP], []).append(floor[CONF_ID])
+    if lights or inflows:
         hass.async_create_task(
             async_load_platform(
-                hass, Platform.SENSOR, DOMAIN, list(lights.values()), config
+                hass,
+                Platform.SENSOR,
+                DOMAIN,
+                {"lights": list(lights.values()), "inflows": inflows},
+                config,
             )
         )
 

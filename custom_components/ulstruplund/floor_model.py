@@ -331,3 +331,16 @@ class RateEstimator:
 
 def _clamp(value: float, initial: float) -> float:
     return min(max(value, initial / 2), initial * 2)
+
+
+def required_inflow(
+    model: FloorModel, setpoint: float, room_temp: float, duty: float
+) -> float:
+    """Inflow temperature at which the valve must be open duty of the time.
+
+    In steady state, the heat from the water balances the heat lost to the
+    room: duty * heating_coefficient * (inflow - setpoint) =
+    cooling_coefficient * (setpoint - room).
+    """
+    loss = model.cooling_coefficient * (setpoint - room_temp)
+    return setpoint + loss / (duty * model.heating_coefficient)

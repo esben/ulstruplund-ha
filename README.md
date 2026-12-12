@@ -116,6 +116,47 @@ restarts the estimation. The `estimated_heating_coefficient` and
 `estimated_cooling_coefficient` attributes show the current estimates.
 `dead_time` and `lag` are not estimated.
 
+### Inflow temperature advice
+
+With predictive control, each thermostat shows the inflow temperature it
+needs to hold its setpoint in the `required_inflow_temperature` attribute: the
+temperature at which, according to the (estimated) model and the current room
+temperature, the valve must be open 80% of the time. The headroom covers
+colder weather and recovering after setpoint changes.
+
+For each inflow sensor, a `sensor.floor_inflow_advice` sensor advises on the
+inflow temperature, e.g. when it is set by hand at the heat source. The
+requirement is the highest one of the thermostats that are on:
+
+- `raise`: the inflow was below the requirement, on average over the last
+  hour.
+- `lower`: the inflow was more than 3 °C above the requirement, on average
+  over the last 12 hours and the last hour.
+- `ok`: otherwise. The advice stays until the inflow has been changed: an
+  hour at least 0.5 °C above the requirement after `raise`, or less than 2 °C
+  above after `lower`.
+
+Its attributes show the inflow (average over the last hour), the required
+and suggested inflow (1 °C above the requirement), the `change` to make
+(rounded to 0.5 °C), and the limiting thermostat. To be notified:
+
+```yaml
+automation:
+  - alias: Floor heating inflow advice
+    triggers:
+      - trigger: state
+        entity_id: sensor.floor_inflow_advice
+        to: [raise, lower]
+    actions:
+      - action: notify.notify
+        data:
+          title: Floor heating
+          message: >
+            {{ trigger.to_state.state | capitalize }} the inflow temperature by
+            {{ trigger.to_state.attributes.change | abs }} °C, to about
+            {{ trigger.to_state.attributes.suggested_inflow_temperature }} °C.
+```
+
 ## Lights
 
 Each configured light gets a controller that turns it on/off in response to
