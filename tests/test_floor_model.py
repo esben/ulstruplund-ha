@@ -66,6 +66,35 @@ def test_time_weighted_mean():
     assert time_weighted_mean(History(), NOW - m, NOW) is None
 
 
+def test_effective_inflow():
+    m = timedelta(minutes=1)
+    # Warmer with the valve closed, as hardly any water flows then
+    measurements = Measurements(
+        valves=history((90, False), (60, True), (40, False), (20, True), (10, False)),
+        inflow=History([
+            (NOW - 90 * m, 51.0), (NOW - 60 * m, 46.0), (NOW - 40 * m, 50.0),
+            (NOW - 20 * m, 45.0), (NOW - 10 * m, 51.0),
+        ]),
+    )
+    # Open 20-10 minutes ago, at 45 °C
+    assert measurements.inflow_while_open(NOW - 30 * m, NOW) == 45.0
+    assert measurements.effective_inflow(NOW, 30 * m) == 45.0
+    # Open 60-40 minutes ago at 46 °C, and 20-10 at 45 °C
+    assert measurements.inflow_while_open(NOW - 90 * m, NOW) == pytest.approx(
+        (20 * 46 + 10 * 45) / 30
+    )
+    # Not open in the last 10 minutes: use all of the history
+    assert measurements.inflow_while_open(NOW - 10 * m, NOW) is None
+    assert measurements.effective_inflow(NOW, 10 * m) == pytest.approx(
+        (20 * 46 + 10 * 45) / 30
+    )
+    # Never open: the plain mean
+    closed = Measurements(
+        valves=history((90, False)), inflow=History([(NOW - 90 * m, 51.0)])
+    )
+    assert closed.effective_inflow(NOW, 30 * m) == 51.0
+
+
 def measured(valves: ValveHistory, floor: float = 32.0, inflow: float = INFLOW):
     """Measurements with constant floor, inflow and room temperatures."""
     since = NOW - timedelta(days=1)

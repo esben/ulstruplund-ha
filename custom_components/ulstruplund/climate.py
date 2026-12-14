@@ -81,7 +81,7 @@ SENSOR_GRACE = timedelta(minutes=5)
 # like reverse flow until the outflow sensor catches up.
 FLOW_WINDOW = timedelta(minutes=5)
 # The forecast assumes the inflow and room temperatures stay at their mean over
-# this window
+# this window (the inflow while the valve was open)
 INPUT_WINDOW = timedelta(minutes=30)
 # Histories kept across restarts: (key in the saved data, Measurements field)
 SAVED_HISTORIES = (
@@ -336,7 +336,7 @@ class FloorThermostat(ClimateEntity, RestoreEntity):
             return None
         model = self._estimator.model if self._estimator else self._model
         valve_open = self._measured.valves.state_at(now)
-        inflow_temp = time_weighted_mean(self._measured.inflow, now - INPUT_WINDOW, now)
+        inflow_temp = self._measured.effective_inflow(now, INPUT_WINDOW)
         room_temp = time_weighted_mean(self._measured.room, now - INPUT_WINDOW, now)
         if valve_open is None or inflow_temp is None or room_temp is None:
             return None

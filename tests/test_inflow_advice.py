@@ -18,7 +18,7 @@ def test_required_inflow():
     assert required_inflow(model, 32.5, 21.0, 1.0) == pytest.approx(37.1, abs=0.01)
 
 
-def run(advisor: InflowAdvisor, start: datetime, minutes: int, inflow: float,
+def run(advisor: InflowAdvisor, start: datetime, minutes: int, inflow: float | None,
         required: float = 38.0) -> datetime:
     t = start
     for _ in range(minutes):
@@ -68,3 +68,27 @@ def test_no_advice_without_data():
     run(advisor, NOW, 50, 42.0)
     assert advisor.advice == Advice.RAISE
     assert advisor.inflow(NOW + timedelta(minutes=50)) is None
+
+
+def test_only_inflow_with_valve_open_counts():
+    advisor = InflowAdvisor()
+    t = run(advisor, NOW, 60, 39.0)
+    assert advisor.advice == Advice.OK
+    # Closed valves for 40 minutes (the sensor would read warm), then open at
+    # 37 °C: below the requirement
+    t = run(advisor, t, 40, None)
+    t = run(advisor, t, 20, 37.0)
+    assert advisor.inflow(t) == 37.0
+    assert advisor.advice == Advice.RAISE
+
+
+def test_no_advice_without_open_valve():
+    advisor = InflowAdvisor(advice=Advice.RAISE)
+    run(advisor, NOW, 60, 39.0)
+    assert advisor.advice == Advice.OK
+    # Valves closed for an hour, except for 5 minutes at a low inflow: too
+    # little to go by
+    t = run(advisor, NOW + timedelta(minutes=60), 55, None)
+    t = run(advisor, t, 5, 30.0)
+    assert advisor.inflow(t) is None
+    assert advisor.advice == Advice.OK

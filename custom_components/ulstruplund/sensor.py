@@ -4,7 +4,7 @@ on the floor heating inflow temperature."""
 from datetime import datetime
 from typing import Any
 
-from homeassistant.components.climate import HVACMode
+from homeassistant.components.climate import HVACAction, HVACMode
 from homeassistant.components.sensor import SensorDeviceClass, SensorEntity
 from homeassistant.const import Platform
 from homeassistant.core import HomeAssistant, callback
@@ -118,19 +118,39 @@ class InflowAdviceSensor(SensorEntity, RestoreEntity):
     @callback
     def _async_tick(self, now: datetime) -> None:
         self._required, self._limiting = self._required_inflow()
-        inflow = self._float_state(self._inflow_entity)
-        if self._required is not None and inflow is not None:
+        # Only the inflow with a valve open reaches the floors
+        inflow = self._float_state(self._inflow_entity) if self._heating() else None
+        if self._required is not None:
             self._advisor.add(Sample(now, inflow, self._required))
         self._advisor.update(now)
         self.async_write_ha_state()
 
+    def _thermostats(self) -> list[str]:
+        registry = er.async_get(self.hass)
+        return [
+            entity_id
+            for unique_id in self._unique_ids
+            if (
+                entity_id := registry.async_get_entity_id(
+                    Platform.CLIMATE, DOMAIN, unique_id
+                )
+            )
+            is not None
+        ]
+
+    def _heating(self) -> bool:
+        """Whether any of the thermostats has its valve open."""
+        return any(
+            (state := self.hass.states.get(entity_id)) is not None
+            and state.attributes.get("hvac_action") == HVACAction.HEATING
+            for entity_id in self._thermostats()
+        )
+
     def _required_inflow(self) -> tuple[float | None, str | None]:
         """Highest required inflow temperature, and the thermostat requiring it."""
-        registry = er.async_get(self.hass)
         best: tuple[float | None, str | None] = (None, None)
-        for unique_id in self._unique_ids:
-            entity_id = registry.async_get_entity_id(Platform.CLIMATE, DOMAIN, unique_id)
-            if entity_id is None or (state := self.hass.states.get(entity_id)) is None:
+        for entity_id in self._thermostats():
+            if (state := self.hass.states.get(entity_id)) is None:
                 continue
             required = state.attributes.get("required_inflow_temperature")
             if state.state != HVACMode.HEAT or required is None:

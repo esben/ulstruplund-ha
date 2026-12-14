@@ -14,6 +14,7 @@ in proportion to how much warmer it is than the room:
 from bisect import bisect_right
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
+from itertools import pairwise
 import math
 
 STEP = timedelta(minutes=1)
@@ -133,6 +134,39 @@ class Measurements:
         if inflow is None or floor is None:
             return 0.0
         return max(inflow - floor, 0.0)
+
+    def inflow_while_open(self, start: datetime, end: datetime) -> float | None:
+        """Mean inflow temperature over the parts of [start, end] the valve was open.
+
+        With the valves closed, hardly any water flows and the inflow sensor
+        reads warmer than what reaches the floor when they are open.
+        """
+        times = sorted(
+            {start, end}
+            | {t for t, _ in self.valves.as_list() if start < t < end}
+            | {t for t, _ in self.inflow.as_list() if start < t < end}
+        )
+        total = seconds = 0.0
+        for t, until in pairwise(times):
+            inflow = self.inflow.state_at(t)
+            if self.valves.state_at(t) and inflow is not None:
+                total += inflow * (until - t).total_seconds()
+                seconds += (until - t).total_seconds()
+        return total / seconds if seconds else None
+
+    def effective_inflow(self, now: datetime, window: timedelta) -> float | None:
+        """Inflow temperature the floor gets with the valve open.
+
+        Averaged over the open periods in the last window, or else in all of
+        the history; the plain mean over the window if the valve wasn't open.
+        """
+        if (inflow := self.inflow_while_open(now - window, now)) is not None:
+            return inflow
+        if (first := self.valves.first_change) is not None and (
+            inflow := self.inflow_while_open(min(first, now - window), now)
+        ) is not None:
+            return inflow
+        return time_weighted_mean(self.inflow, now - window, now)
 
     def prune(self, before: datetime) -> None:
         for history in (self.valves, self.floor, self.inflow, self.room):

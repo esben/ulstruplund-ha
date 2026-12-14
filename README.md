@@ -83,7 +83,10 @@ to how much warmer the inflow is than the floor. That heat is delayed by
 So with the inflow 6 °C warmer than the floor and the floor 11 °C warmer than
 the room, coefficients 0.09 and 0.035 give 0.54 °C/h heating with the valve
 open for long, and 0.385 °C/h cooling. The forecast assumes the inflow and room
-temperatures stay at their 30-minute average. These parameters can be
+temperatures stay at their 30-minute average. For the inflow, only the time
+the valve was open counts (or, if it wasn't open then, the last time it was):
+with the valves closed, hardly any water flows, and the inflow sensor may read
+several degrees warmer than what reaches the floor. These parameters can be
 estimated from the history of the floor, inflow and room temperatures and the
 valve.
 
@@ -136,7 +139,11 @@ requirement is the highest one of the thermostats that are on:
   hour at least 0.5 °C above the requirement after `raise`, or less than 2 °C
   above after `lower`.
 
-Its attributes show the inflow (average over the last hour), the required
+Only the inflow while at least one of the valves is open counts. Without
+6 minutes of that in the last hour, the advice stays as it is.
+
+Its attributes show the inflow (average over the last hour, with a valve
+open), the required
 and suggested inflow (1 °C above the requirement), the `change` to make
 (rounded to 0.5 °C), and the limiting thermostat. To be notified:
 

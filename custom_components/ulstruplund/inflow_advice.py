@@ -18,7 +18,9 @@ class Advice(StrEnum):
 @dataclass(frozen=True)
 class Sample:
     when: datetime
-    inflow: float
+    # None while no valve is open: hardly any water flows then, and the inflow
+    # sensor reads warmer than what reaches the floors
+    inflow: float | None
     required: float
 
 
@@ -33,6 +35,9 @@ class InflowAdvisor:
     inflow has been adjusted (average over RAISE_WINDOW), so it doesn't come
     and go with small fluctuations. The suggested inflow temperature is
     TARGET_MARGIN above the requirement.
+
+    Only the inflow while a valve is open counts; without at least MIN_OPEN of
+    a window with a valve open, the advice is kept as it is.
     """
 
     advice: Advice = Advice.OK
@@ -48,6 +53,8 @@ class InflowAdvisor:
     LOWERED = 2.0
     # Fraction of a window that must have samples
     COVERAGE = 0.9
+    # Fraction of a window that must have samples with a valve open
+    MIN_OPEN = 0.1
     INTERVAL = timedelta(minutes=1)
 
     def add(self, sample: Sample) -> None:
@@ -61,17 +68,25 @@ class InflowAdvisor:
             return None
         return samples
 
-    def margin(self, now: datetime, window: timedelta) -> float | None:
-        """Average inflow minus required temperature over a window."""
+    def _inflow(self, now: datetime, window: timedelta) -> float | None:
+        """Average inflow temperature with a valve open over a window."""
         if (samples := self._window(now, window)) is None:
             return None
-        return sum(s.inflow - s.required for s in samples) / len(samples)
+        inflows = [s.inflow for s in samples if s.inflow is not None]
+        if len(inflows) < self.MIN_OPEN * (window / self.INTERVAL):
+            return None
+        return sum(inflows) / len(inflows)
+
+    def margin(self, now: datetime, window: timedelta) -> float | None:
+        """Average inflow (with a valve open) minus required temperature."""
+        if (inflow := self._inflow(now, window)) is None:
+            return None
+        samples = self._window(now, window) or []
+        return inflow - sum(s.required for s in samples) / len(samples)
 
     def inflow(self, now: datetime) -> float | None:
-        """Average inflow temperature over RAISE_WINDOW."""
-        if (samples := self._window(now, self.RAISE_WINDOW)) is None:
-            return None
-        return sum(s.inflow for s in samples) / len(samples)
+        """Average inflow temperature with a valve open over RAISE_WINDOW."""
+        return self._inflow(now, self.RAISE_WINDOW)
 
     def update(self, now: datetime) -> Advice:
         short = self.margin(now, self.RAISE_WINDOW)

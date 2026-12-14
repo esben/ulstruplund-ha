@@ -243,7 +243,8 @@ async def test_not_adaptive(hass, freezer):
 
 
 async def test_required_inflow_and_advice(hass, freezer):
-    await setup(hass, freezer, floor="32.0", valve="closed")
+    # The valve is mocked, so it stays open
+    await setup(hass, freezer, floor="31.9", valve="open")
     # 32 + 0.035 * (32 - 21) / (0.8 * 0.09)
     assert hass.states.get(ENTITY).attributes["required_inflow_temperature"] == 37.3
     await tick(hass, freezer, 60)
@@ -254,11 +255,26 @@ async def test_required_inflow_and_advice(hass, freezer):
     assert state.attributes["inflow_temperature"] == 38.0
     assert state.attributes["limiting_thermostat"] == ENTITY
 
+    # With the valve closed, the inflow sensor reads warmer, but that water
+    # doesn't reach the floor
+    hass.states.async_set(VALVE, "closed")
+    hass.states.async_set(INFLOW, "45.0")
+    await tick(hass, freezer, 30)
+    assert hass.states.get(ADVICE).attributes["inflow_temperature"] == 38.0
+
+    hass.states.async_set(VALVE, "open")
     hass.states.async_set(INFLOW, "36.5")
     await tick(hass, freezer, 60)
     state = hass.states.get(ADVICE)
     assert state.state == "raise"
-    assert state.attributes["change"] == 2.0
+    assert state.attributes["inflow_temperature"] == 36.5
+    # The estimator has adjusted the requirement meanwhile, as the floor
+    # didn't warm with the valve open
+    attrs = state.attributes
+    assert attrs["change"] == round(
+        (attrs["suggested_inflow_temperature"] - 36.5) * 2
+    ) / 2
+    assert attrs["change"] >= 2.0
 
     # Thermostat off: no requirement
     await hass.services.async_call(
