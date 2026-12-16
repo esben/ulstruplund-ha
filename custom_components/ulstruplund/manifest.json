@@ -4,6 +4,7 @@
   "codeowners": [
     "@esben"
   ],
+  "after_dependencies": ["camera"],
   "dependencies": [],
   "documentation": "https://github.com/esben/ulstruplund-ha",
   "integration_type": "helper",

@@ -2,15 +2,24 @@
 
 import voluptuous as vol
 
-from homeassistant.const import CONF_ID, CONF_NAME, CONF_TYPE, Platform
-from homeassistant.core import HomeAssistant, callback
+from homeassistant.const import (
+    CONF_ID,
+    CONF_NAME,
+    CONF_TYPE,
+    EVENT_HOMEASSISTANT_STOP,
+    Platform,
+)
+from homeassistant.core import CALLBACK_TYPE, Event, HomeAssistant, callback
 from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers.discovery import async_load_platform
 from homeassistant.helpers.start import async_at_started
 from homeassistant.helpers.typing import ConfigType
 
+from .boiler_display import BoilerDisplay
 from .const import (
     CONF_ADAPTIVE,
+    CONF_BOILER_DISPLAY,
+    CONF_CAMERA,
     CONF_COLD_TOLERANCE,
     CONF_CONTROL,
     CONF_COOLING_COEFFICIENT,
@@ -38,6 +47,7 @@ from .const import (
     CONF_REMOTES,
     CONF_REVERSE_FLOW_MARGIN,
     CONF_ROOM_TEMP,
+    CONF_SCAN_INTERVAL,
     CONF_SENSOR,
     CONF_SETPOINT,
     CONF_SUNRISE_OFFSET,
@@ -45,6 +55,8 @@ from .const import (
     CONF_VALVE,
     CONTROL_HYSTERESIS,
     CONTROL_PREDICTIVE,
+    DEFAULT_BOILER_NAME,
+    DEFAULT_BOILER_SCAN_INTERVAL,
     DEFAULT_COLD_TOLERANCE,
     DEFAULT_HOT_TOLERANCE,
     DEFAULT_MANUAL_TIMEOUT,
@@ -161,6 +173,17 @@ MOTION_SENSOR_SCHEMA = vol.Schema(
 )
 
 
+BOILER_DISPLAY_SCHEMA = vol.Schema(
+    {
+        vol.Required(CONF_CAMERA): cv.entity_domain("camera"),
+        vol.Optional(CONF_NAME, default=DEFAULT_BOILER_NAME): cv.string,
+        vol.Optional(
+            CONF_SCAN_INTERVAL, default=DEFAULT_BOILER_SCAN_INTERVAL
+        ): cv.positive_time_period,
+    }
+)
+
+
 def _validate_light_references(conf: ConfigType) -> ConfigType:
     """Check that remotes and motion sensors only refer to configured lights."""
     lights = {light[CONF_LIGHT] for light in conf[CONF_LIGHTS]}
@@ -195,6 +218,7 @@ CONFIG_SCHEMA = vol.Schema(
                     vol.Optional(CONF_MOTION_SENSORS, default=[]): vol.All(
                         cv.ensure_list, [MOTION_SENSOR_SCHEMA]
                     ),
+                    vol.Optional(CONF_BOILER_DISPLAY): BOILER_DISPLAY_SCHEMA,
                 }
             ),
             _validate_light_references,
@@ -202,6 +226,14 @@ CONFIG_SCHEMA = vol.Schema(
     },
     extra=vol.ALLOW_EXTRA,
 )
+
+
+def _stop(unsubscribe: CALLBACK_TYPE):
+    @callback
+    def _async_stop(event: Event) -> None:
+        unsubscribe()
+
+    return _async_stop
 
 
 async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
@@ -234,14 +266,25 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
     for floor in conf[CONF_FLOOR_HEATING]:
         if floor[CONF_CONTROL] == CONTROL_PREDICTIVE:
             inflows.setdefault(floor[CONF_INFLOW_TEMP], []).append(floor[CONF_ID])
-    if lights or inflows:
+    boiler = (
+        BoilerDisplay(hass, conf[CONF_BOILER_DISPLAY])
+        if CONF_BOILER_DISPLAY in conf
+        else None
+    )
+    if lights or inflows or boiler:
         hass.async_create_task(
             async_load_platform(
                 hass,
                 Platform.SENSOR,
                 DOMAIN,
-                {"lights": list(lights.values()), "inflows": inflows},
+                {"lights": list(lights.values()), "inflows": inflows, "boiler": boiler},
                 config,
+            )
+        )
+    if boiler:
+        hass.async_create_task(
+            async_load_platform(
+                hass, Platform.BINARY_SENSOR, DOMAIN, {"boiler": boiler}, config
             )
         )
 
@@ -254,6 +297,8 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
             remote.async_start()
         for motion in motion_sensors:
             motion.async_start()
+        if boiler:
+            hass.bus.async_listen_once(EVENT_HOMEASSISTANT_STOP, _stop(boiler.async_start()))
 
     async_at_started(hass, _async_start)
     return True

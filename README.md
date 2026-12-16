@@ -232,6 +232,63 @@ Motion sensors:
 Motion ending is always reported, so lights turned on by motion are still
 turned off after it gets light.
 
+## Boiler display
+
+A camera watching the display of a Twin Heat pellet boiler, which has no data
+output, gives sensors for what its main screen shows:
+
+```yaml
+ulstruplund:
+  boiler_display:
+    camera: camera.boiler_display
+    name: Boiler            # optional, the entities' name prefix
+    scan_interval: "00:01:00"  # optional
+```
+
+| Entity | Display |
+|---|---|
+| `sensor.boiler_state` | operating state, e.g. "Træpiller Drift" |
+| `sensor.boiler_output` | output, % |
+| `sensor.boiler_temperature` | boiler temperature, °C |
+| `sensor.boiler_flue_gas_oxygen` | O2 in the flue gas, % |
+| `sensor.boiler_feed_pulse` | current pellet feed pulse, s |
+| `binary_sensor.boiler_display_camera` | problem: the display is not readable |
+
+Every minute, the integration takes a snapshot from the camera, finds the
+display in it, and reads the text by matching the dots of each character
+against the display's 5x7 font. It finds the display in every snapshot, so it
+copes with the camera being moved, as long as the whole display is in the
+picture. A value is only used when all its characters were recognised and it
+is plausible; a sensor becomes unavailable when its value has not been read
+for 10 minutes.
+
+When nothing has been read for 15 minutes, the problem sensor turns on, and a
+notification in Home Assistant says why: no image from the camera, the
+display not (fully) in the picture, unreadable text, or another screen than
+the main screen. Its `text` attribute shows what was read. To also get a push
+notification:
+
+```yaml
+automation:
+  - alias: Boiler display camera
+    triggers:
+      - trigger: state
+        entity_id: binary_sensor.boiler_display_camera
+        from: "off"
+        to: "on"
+    actions:
+      - action: notify.notify
+        data:
+          title: Boiler display camera
+          message: >
+            Cannot read the boiler display:
+            {{ trigger.to_state.attributes.description }}.
+```
+
+The camera should see the whole display, straight on if possible, with a
+margin around it, and without reflections. The display's backlight must be on;
+infrared night vision does not work, as the LCD is not readable in infrared.
+
 ## Deployment
 
 Install via Marketplace (formerly HACS):
@@ -255,8 +312,10 @@ uv sync
 uv run pytest
 ```
 
-`floor_control.py`, `floor_model.py`, `light_control.py` and `styrbar.py` contain the control
-logic with no Home Assistant imports. `climate.py`, `lights.py` and
-`sensor.py` wire it to entity states, events and services. Tests in
+`floor_control.py`, `floor_model.py`, `light_control.py`, `styrbar.py`,
+`display_reader.py` and `twin_heat.py` contain the logic with no Home
+Assistant imports. `climate.py`, `lights.py`, `boiler_display.py`,
+`sensor.py` and `binary_sensor.py` wire it to entity states, events and
+services. Tests in
 `tests/test_climate.py` and `tests/test_lights.py` run against a real Home
 Assistant core via `pytest-homeassistant-custom-component`.

@@ -61,3 +61,9 @@ DEFAULT_MANUAL_TIMEOUT = timedelta(hours=3)
 DEFAULT_MOTION_TIMEOUT = timedelta(minutes=30)
 DEFAULT_SUNRISE_OFFSET = timedelta(minutes=20)
 DEFAULT_SUNSET_OFFSET = timedelta(minutes=-20)
+
+CONF_BOILER_DISPLAY = "boiler_display"
+CONF_CAMERA = "camera"
+CONF_SCAN_INTERVAL = "scan_interval"
+DEFAULT_BOILER_NAME = "Boiler"
+DEFAULT_BOILER_SCAN_INTERVAL = timedelta(minutes=1)

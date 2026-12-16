@@ -1,12 +1,16 @@
-"""Sensors showing (and persisting) the state of light controls, and advice
-on the floor heating inflow temperature."""
+"""Sensors showing (and persisting) the state of light controls, advice on
+the floor heating inflow temperature, and the values on the boiler's display."""
 
 from datetime import datetime
 from typing import Any
 
 from homeassistant.components.climate import HVACAction, HVACMode
-from homeassistant.components.sensor import SensorDeviceClass, SensorEntity
-from homeassistant.const import Platform
+from homeassistant.components.sensor import (
+    SensorDeviceClass,
+    SensorEntity,
+    SensorStateClass,
+)
+from homeassistant.const import PERCENTAGE, Platform, UnitOfTemperature, UnitOfTime
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
@@ -15,6 +19,7 @@ from homeassistant.helpers.restore_state import RestoreEntity
 from homeassistant.helpers.typing import ConfigType, DiscoveryInfoType
 from homeassistant.util import dt as dt_util
 
+from .boiler_display import BoilerDisplay
 from .const import DOMAIN
 from .inflow_advice import Advice, InflowAdvisor, Sample
 from .light_control import Mode
@@ -33,13 +38,19 @@ async def async_setup_platform(
     """Set up sensors from the integration's YAML config."""
     if discovery_info is None:
         return
-    async_add_entities(
-        [LightControlSensor(control) for control in discovery_info["lights"]]
-        + [
-            InflowAdviceSensor(inflow, thermostats)
-            for inflow, thermostats in discovery_info["inflows"].items()
-        ]
+    entities: list[SensorEntity] = [
+        LightControlSensor(control) for control in discovery_info["lights"]
+    ]
+    entities.extend(
+        InflowAdviceSensor(inflow, thermostats)
+        for inflow, thermostats in discovery_info["inflows"].items()
     )
+    if (boiler := discovery_info.get("boiler")) is not None:
+        entities.extend(
+            BoilerSensor(boiler, key, name, **kwargs)
+            for key, name, kwargs in BOILER_SENSORS
+        )
+    async_add_entities(entities)
 
 
 class LightControlSensor(SensorEntity, RestoreEntity):
@@ -194,3 +205,75 @@ class InflowAdviceSensor(SensorEntity, RestoreEntity):
             ),
             "limiting_thermostat": self._limiting,
         }
+
+
+BOILER_SENSORS: list[tuple[str, str, dict[str, Any]]] = [
+    ("state", "state", {}),
+    (
+        "output",
+        "output",
+        {"unit": PERCENTAGE, "state_class": SensorStateClass.MEASUREMENT},
+    ),
+    (
+        "temperature",
+        "temperature",
+        {
+            "unit": UnitOfTemperature.CELSIUS,
+            "device_class": SensorDeviceClass.TEMPERATURE,
+            "state_class": SensorStateClass.MEASUREMENT,
+        },
+    ),
+    (
+        "oxygen",
+        "flue gas oxygen",
+        {"unit": PERCENTAGE, "state_class": SensorStateClass.MEASUREMENT},
+    ),
+    (
+        "feed_pulse",
+        "feed pulse",
+        {
+            "unit": UnitOfTime.SECONDS,
+            "device_class": SensorDeviceClass.DURATION,
+            "state_class": SensorStateClass.MEASUREMENT,
+        },
+    ),
+]
+
+
+class BoilerSensor(SensorEntity):
+    """A value read from the boiler's display."""
+
+    _attr_should_poll = False
+
+    def __init__(
+        self,
+        boiler: BoilerDisplay,
+        key: str,
+        name: str,
+        unit: str | None = None,
+        device_class: SensorDeviceClass | None = None,
+        state_class: SensorStateClass | None = None,
+    ) -> None:
+        self._boiler = boiler
+        self._key = key
+        self._attr_unique_id = f"{DOMAIN}_boiler_{key}"
+        self._attr_name = f"{boiler.name} {name}"
+        self._attr_native_unit_of_measurement = unit
+        self._attr_device_class = device_class
+        self._attr_state_class = state_class
+        if device_class == SensorDeviceClass.DURATION:
+            self._attr_suggested_display_precision = 2
+
+    async def async_added_to_hass(self) -> None:
+        await super().async_added_to_hass()
+        self.async_on_remove(
+            self._boiler.async_add_listener(self.async_write_ha_state)
+        )
+
+    @property
+    def available(self) -> bool:
+        return self._boiler.value(self._key) is not None
+
+    @property
+    def native_value(self) -> Any:
+        return self._boiler.value(self._key)

@@ -1,0 +1,120 @@
+"""Tests for the boiler sensors read from the display camera."""
+
+from datetime import timedelta
+from io import BytesIO
+from pathlib import Path
+from unittest.mock import AsyncMock, patch
+
+from freezegun.api import FrozenDateTimeFactory
+from PIL import Image as PILImage
+import pytest
+
+from homeassistant.components.camera import Image
+from homeassistant.core import HomeAssistant
+from homeassistant.exceptions import HomeAssistantError
+from homeassistant.setup import async_setup_component
+from pytest_homeassistant_custom_component.common import async_fire_time_changed
+
+from custom_components.ulstruplund.const import DOMAIN
+
+FIXTURES = Path(__file__).parent / "fixtures" / "boiler_display"
+CONFIG = {DOMAIN: {"boiler_display": {"camera": "camera.boiler_display"}}}
+PROBLEM = "binary_sensor.boiler_display_camera"
+MODULE = "custom_components.ulstruplund.boiler_display"
+
+
+def jpeg(name: str) -> Image:
+    return Image("image/jpeg", (FIXTURES / name).read_bytes())
+
+
+@pytest.fixture
+def get_image():
+    with patch(f"{MODULE}.camera.async_get_image", AsyncMock()) as mock:
+        mock.return_value = jpeg("running_72.4C.jpg")
+        yield mock
+
+
+@pytest.fixture
+def notifications():
+    with (
+        patch(f"{MODULE}.persistent_notification.async_create") as create,
+        patch(f"{MODULE}.persistent_notification.async_dismiss") as dismiss,
+    ):
+        yield create, dismiss
+
+
+async def setup(hass: HomeAssistant) -> None:
+    assert await async_setup_component(hass, DOMAIN, CONFIG)
+    await hass.async_block_till_done()
+    await hass.async_start()
+    await hass.async_block_till_done(wait_background_tasks=True)
+
+
+async def tick(hass: HomeAssistant, freezer: FrozenDateTimeFactory, minutes: int):
+    for _ in range(minutes):
+        freezer.tick(timedelta(minutes=1))
+        async_fire_time_changed(hass)
+        await hass.async_block_till_done(wait_background_tasks=True)
+
+
+async def test_sensors(hass, get_image, notifications):
+    await setup(hass)
+    assert hass.states.get("sensor.boiler_state").state == "Træpiller Drift"
+    assert hass.states.get("sensor.boiler_output").state == "34"
+    temperature = hass.states.get("sensor.boiler_temperature")
+    assert temperature.state == "72.4"
+    assert temperature.attributes["unit_of_measurement"] == "°C"
+    assert hass.states.get("sensor.boiler_flue_gas_oxygen").state == "12.1"
+    assert hass.states.get("sensor.boiler_feed_pulse").state == "0.31"
+    assert hass.states.get(PROBLEM).state == "off"
+
+
+async def test_updates(hass, freezer, get_image, notifications):
+    await setup(hass)
+    get_image.return_value = jpeg("running_71.7C.jpg")
+    await tick(hass, freezer, 1)
+    assert hass.states.get("sensor.boiler_temperature").state == "71.7"
+
+
+async def test_camera_problem(hass, freezer, get_image, notifications):
+    create, dismiss = notifications
+    await setup(hass)
+    get_image.side_effect = HomeAssistantError("camera offline")
+
+    # Values are kept for a while, then become unavailable
+    await tick(hass, freezer, 5)
+    assert hass.states.get("sensor.boiler_temperature").state == "72.4"
+    assert hass.states.get(PROBLEM).state == "off"
+    await tick(hass, freezer, 6)
+    assert hass.states.get("sensor.boiler_temperature").state == "unavailable"
+
+    # The camera is reported after 15 minutes
+    await tick(hass, freezer, 4)
+    problem = hass.states.get(PROBLEM)
+    assert problem.state == "on"
+    assert problem.attributes["reason"] == "camera_unavailable"
+    create.assert_called_once()
+
+    get_image.side_effect = None
+    await tick(hass, freezer, 1)
+    assert hass.states.get(PROBLEM).state == "off"
+    assert hass.states.get("sensor.boiler_temperature").state == "72.4"
+    dismiss.assert_called_once()
+
+
+async def test_display_not_visible(hass, freezer, get_image, notifications):
+    create, _ = notifications
+    await setup(hass)
+    # The camera was pushed: the right part of the display is out of the picture
+    img = PILImage.open(FIXTURES / "running_72.4C.jpg").convert("RGB")
+    img = img.transform(
+        img.size, PILImage.Transform.AFFINE, (1, 0, -600, 0, 1, 0), fillcolor=(90, 90, 90)
+    )
+    buf = BytesIO()
+    img.save(buf, "JPEG", quality=90)
+    get_image.return_value = Image("image/jpeg", buf.getvalue())
+    await tick(hass, freezer, 15)
+    problem = hass.states.get(PROBLEM)
+    assert problem.state == "on"
+    assert problem.attributes["reason"] == "display_not_fully_visible"
+    assert "not fully in the picture" in create.call_args.args[1]
