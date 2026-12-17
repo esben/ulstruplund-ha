@@ -59,17 +59,22 @@ def _label_matches(text: str, label: str) -> bool:
     return same >= MIN_LABEL_MATCH * len(label) and known >= len(label) / 2
 
 
-def _value(reading: Reading, row: int, pattern: str) -> str | None:
-    text = reading.text(row, VALUE_START, COLS, VALUE_ALPHABET).strip()
-    if match := re.fullmatch(pattern, text):
+def _value(reading: Reading, row: int, start: int, pattern: str) -> str | None:
+    """The value in the row's field matching pattern.
+
+    Unclear cells separated from the value by a blank are ignored: they are
+    specks, not part of the value.
+    """
+    text = reading.text(row, start, COLS, VALUE_ALPHABET)
+    if match := re.fullmatch(rf"(?:.* )?{pattern}(?: .*)?", f" {text} "):
         return match.group(1)
     return None
 
 
 def _line(reading: Reading, label: str) -> int | None:
-    """The row whose text starts with the label."""
+    """The row whose text starts with the label, after the cursor column."""
     for row in range(ROWS):
-        if _label_matches(reading.text(row, 0, VALUE_START), label):
+        if _label_matches(reading.text(row, 1, VALUE_START), label):
             return row
     return None
 
@@ -85,11 +90,15 @@ def parse(reading: Reading) -> BoilerStatus | None:
     }
     if all(row is None for row in rows.values()):
         return None
+    # The short O2 label is easily lost to a speck; it is between the others.
+    if rows["oxygen"] is None and rows["temperature"] is not None:
+        if rows["feed_pulse"] == rows["temperature"] + 2:
+            rows["oxygen"] = rows["temperature"] + 1
 
     def number(key: str, pattern: str) -> float | None:
         if (row := rows[key]) is None:
             return None
-        value = _value(reading, row, pattern)
+        value = _value(reading, row, VALUE_START, pattern)
         return float(value) if value is not None else None
 
     # The state and output are on the line above the temperature.
@@ -98,14 +107,14 @@ def parse(reading: Reading) -> BoilerStatus | None:
         label = reading.text(row - 1, 0, VALUE_START + 2).strip()
         if label and UNKNOWN not in label:
             state = label
-        text = reading.text(row - 1, VALUE_START + 2, COLS, VALUE_ALPHABET).strip()
-        if match := re.fullmatch(r"(\d{1,3})%", text):
-            output = int(match.group(1))
+        if (value := _value(reading, row - 1, VALUE_START + 2, r"(\d{1,3})%")):
+            output = int(value)
 
     return BoilerStatus(
         state=state,
         output=output,
-        temperature=number("temperature", r"(-?\d{1,3}\.\d)°C"),
-        oxygen=number("oxygen", r"(\d{1,2}\.\d)%"),
-        feed_pulse=number("feed_pulse", r"(\d{1,2}\.\d\d)s"),
+        # The unit is known from the label, so it may be unclear.
+        temperature=number("temperature", r"(-?\d{1,3}\.\d)°[C?]"),
+        oxygen=number("oxygen", r"(\d{1,2}\.\d)[%?]"),
+        feed_pulse=number("feed_pulse", r"(\d{1,2}\.\d\d)[s?]"),
     )

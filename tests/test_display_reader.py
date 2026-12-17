@@ -2,10 +2,15 @@
 
 from pathlib import Path
 
+import numpy as np
 from PIL import Image
 import pytest
 
-from custom_components.ulstruplund.display_reader import Status, read_display
+from custom_components.ulstruplund.display_reader import (
+    Status,
+    find_window,
+    read_display,
+)
 from custom_components.ulstruplund.twin_heat import BoilerStatus, parse
 
 FIXTURES = Path(__file__).parent / "fixtures" / "boiler_display"
@@ -14,6 +19,14 @@ EXPECTED = {
     "running_72.4C.jpg": BoilerStatus("Træpiller Drift", 34, 72.4, 12.1, 0.31),
     "running_71.7C.jpg": BoilerStatus("Træpiller Drift", 36, 71.7, 12.2, 0.44),
     "running_72.5C.jpg": BoilerStatus("Træpiller Drift", 35, 72.5, 10.0, 0.0),
+    "dark_71.6C.jpg": BoilerStatus("Træpiller Drift", 43, 71.6, 11.6, 0.41),
+}
+
+# Sun from the window washes out the display; (temperature, oxygen, feed pulse)
+SUNLIT = {
+    "sunlit_73.4C.jpg": (73.4, 9.0, 0.0),
+    "sunlit_72.5C.jpg": (72.5, 11.4, 0.32),
+    "sunlit_71.9C.jpg": (71.9, 9.0, 0.3),
 }
 
 
@@ -71,6 +84,22 @@ def test_no_display():
     reading = read_display(Image.new("RGB", (1920, 1080), (100, 100, 100)))
     assert reading.status is Status.NOT_FOUND
     assert parse(reading) is None
+
+
+@pytest.mark.parametrize("name", SUNLIT)
+def test_finds_display_in_sunlight(name):
+    assert find_window(np.asarray(image(name)))[0] is Status.OK
+
+
+@pytest.mark.parametrize("name", SUNLIT)
+def test_reads_in_sunlight_from_earlier_grid(name):
+    grid = read_display(image("dark_71.6C.jpg")).grid
+    boiler = parse(read_display(image(name), grid))
+    assert (boiler.temperature, boiler.oxygen, boiler.feed_pulse) == SUNLIT[name]
+
+
+def test_out_of_focus():
+    assert parse(read_display(image("out_of_focus.jpg"))) is None
 
 
 def test_hint_is_used_when_close():

@@ -258,9 +258,10 @@ Every minute, the integration takes a snapshot from the camera, finds the
 display in it, and reads the text by matching the dots of each character
 against the display's 5x7 font. It finds the display in every snapshot, so it
 copes with the camera being moved, as long as the whole display is in the
-picture. A value is only used when all its characters were recognised and it
-is plausible; a sensor becomes unavailable when its value has not been read
-for 10 minutes.
+picture. It also tries where the characters were in the last snapshot that
+was read, which helps when sunlight washes out the display. A value is only
+used when all its characters were recognised and it is plausible; a sensor
+becomes unavailable when its value has not been read for 10 minutes.
 
 When nothing has been read for 15 minutes, the problem sensor turns on, and a
 notification in Home Assistant says why: no image from the camera, the
@@ -286,7 +287,8 @@ automation:
 ```
 
 The camera should see the whole display, straight on if possible, with a
-margin around it, and without reflections. The display's backlight must be on;
+margin around it, and without reflections or direct sunlight; in strong
+sunlight some values may not be read for a while. The display's backlight must be on;
 infrared night vision does not work, as the LCD is not readable in infrared.
 
 ## Deployment

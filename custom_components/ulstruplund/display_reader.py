@@ -45,6 +45,11 @@ MIN_WINDOW_WIDTH = 0.25
 EDGE_MARGIN = 3
 # Minimum darkness of lit dots relative to the background, in percent.
 MIN_CONTRAST = 6.0
+# Moves tried when fitting the grid, in dots.
+FINE_STEPS = (1, 0.5, 0.25, 0.1)
+# A hint is used without the window when at most this fraction of cells is
+# unclear.
+MAX_HINT_UNCLEAR = 0.1
 # A cell matches a glyph when the mean squared error per dot is at most
 # MAX_ERROR, and the next best glyph is at least MIN_MARGIN worse.
 MAX_ERROR = 0.15
@@ -239,7 +244,22 @@ def find_window(rgb: np.ndarray) -> tuple[Status, Quad | None]:
     )
     r, g, b = small[..., 0], small[..., 1], small[..., 2]
     green = g - (r + b) / 2
-    mask = green > max(_otsu(green), 4.0)
+    threshold = max(_otsu(green), 4.0)
+    status, quad = _find_window(green > threshold, scale)
+    if status is Status.OK:
+        return status, quad
+    # In daylight the grey bezel turns slightly green and the first threshold
+    # only separates it from the red housing; split the greener part again.
+    upper = green[green > threshold]
+    if upper.size:
+        second, _ = _find_window(green > max(_otsu(upper), 4.0), scale)
+        if second is Status.OK:
+            return second, _
+    return status, quad
+
+
+def _find_window(mask: np.ndarray, scale: float) -> tuple[Status, Quad | None]:
+    """Find the window's corners in a mask of its pixels."""
     # Close the gaps the text leaves, then remove specks.
     img = Image.fromarray(mask.astype(np.uint8) * 255)
     img = img.filter(ImageFilter.MaxFilter(5)).filter(ImageFilter.MinFilter(5))
@@ -325,8 +345,13 @@ def _darkness(gray: np.ndarray, dot: float) -> np.ndarray:
     return (background - smooth) / np.maximum(background, 1) * 100
 
 
-def _fit_grid(dark: np.ndarray, corners: np.ndarray, dot: float) -> np.ndarray:
-    """Move the grid corners so that the glyph dots are dark and the gaps light."""
+def _fit_grid(
+    dark: np.ndarray, corners: np.ndarray, dot: float, steps: tuple[float, ...]
+) -> np.ndarray:
+    """Move the grid corners so that the glyph dots are dark and the gaps light.
+
+    steps are the moves tried, in dots, from coarse to fine.
+    """
 
     def score(c):
         h = homography(_GRID, c)
@@ -342,7 +367,7 @@ def _fit_grid(dark: np.ndarray, corners: np.ndarray, dot: float) -> np.ndarray:
             moves.extend([m, -m])
     moves.extend(np.tile(m, (4, 1)) for m in ((1, 0), (-1, 0), (0, 1), (0, -1)))
     best = score(corners)
-    for step in (2, 1, 0.5, 0.25, 0.1):
+    for step in steps:
         for _ in range(20):
             improved = False
             for m in moves:
@@ -419,32 +444,24 @@ def _read_segment(
     return best
 
 
-def read_display(image: Image.Image, hint: Quad | None = None) -> Reading:
-    """Read the display's text from a camera image.
-
-    hint is the grid from an earlier reading, to try before searching.
-    """
-    rgb = np.asarray(image.convert("RGB"))
-    status, window = find_window(rgb)
-    if window is None:
-        return Reading(status)
-    to_image = homography(_UNIT, window)
-    corners = np.array([project(to_image, u, v) for u, v in GRID_IN_WINDOW])
-    if hint is not None and np.abs(np.array(hint) - corners).max() < (
-        corners[1][0] - corners[0][0]
-    ) / (COLS * 2):
-        corners = np.array(hint, float)
+def _read_at(
+    image: Image.Image, corners: np.ndarray, steps: tuple[float, ...] = FINE_STEPS
+) -> Reading:
+    """Fit the grid near corners and read the text."""
     dot = float(np.hypot(*(corners[1] - corners[0]))) / (COLS * CELL_W)
 
-    # Work on the window's surroundings only.
+    # Work on the grid's surroundings only.
     margin = 4 * dot
+    width, height = image.size
     x0 = max(int(corners[:, 0].min() - margin), 0)
     y0 = max(int(corners[:, 1].min() - margin), 0)
-    x1 = min(int(corners[:, 0].max() + margin), rgb.shape[1])
-    y1 = min(int(corners[:, 1].max() + margin), rgb.shape[0])
-    gray = np.asarray(image.convert("L"), float)[y0:y1, x0:x1]
+    x1 = min(int(corners[:, 0].max() + margin), width)
+    y1 = min(int(corners[:, 1].max() + margin), height)
+    if x1 - x0 < COLS * CELL_W or y1 - y0 < ROWS * CELL_H:
+        return Reading(Status.NOT_VISIBLE)
+    gray = np.asarray(image.convert("L").crop((x0, y0, x1, y1)), float)
     dark = _darkness(gray, dot)
-    corners = _fit_grid(dark, corners - (x0, y0), dot)
+    corners = _fit_grid(dark, corners - (x0, y0), dot, steps)
     h = homography(_GRID, corners)
 
     errors = np.array(
@@ -455,3 +472,39 @@ def read_display(image: Image.Image, hint: Quad | None = None) -> Reading:
     )
     grid = tuple((float(x) + x0, float(y) + y0) for x, y in corners)
     return Reading(Status.OK, grid, errors)  # type: ignore[arg-type]
+
+
+def _score(reading: Reading) -> tuple[float, float]:
+    """How well the cells match the font, lower is better: the fraction of
+    unclear cells, then the mean error."""
+    assert reading.errors is not None
+    text = "".join(reading.lines)
+    return text.count(UNKNOWN) / len(text), float(reading.errors.min(axis=2).mean())
+
+
+def read_display(image: Image.Image, hint: Quad | None = None) -> Reading:
+    """Read the display's text from a camera image.
+
+    hint is the grid from an earlier reading. The camera rarely moves, so it
+    is tried as well as the grid found from the window, and the one that
+    matches the font best is used. It also covers for the window not being
+    found, as long as it reads well.
+    """
+    status, window = find_window(np.asarray(image.convert("RGB")))
+    readings = []
+    if window is not None:
+        to_image = homography(_UNIT, window)
+        corners = np.array([project(to_image, u, v) for u, v in GRID_IN_WINDOW])
+        # Coarse steps reach further, but can also wander off.
+        readings.append(_read_at(image, corners, (2, *FINE_STEPS)))
+        readings.append(_read_at(image, corners))
+    if hint is not None:
+        reading = _read_at(image, np.array(hint, float))
+        if window is not None or (
+            reading.errors is not None and _score(reading)[0] <= MAX_HINT_UNCLEAR
+        ):
+            readings.append(reading)
+    readings = [r for r in readings if r.errors is not None]
+    if not readings:
+        return Reading(status if status is not Status.OK else Status.NOT_VISIBLE)
+    return min(readings, key=_score)

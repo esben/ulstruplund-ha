@@ -134,7 +134,6 @@ class BoilerDisplay:
             unclear = text.count(UNKNOWN) > len(text) / 4
             self._failed(now, Status.UNREADABLE if unclear else OTHER_SCREEN)
             return
-        self._grid = grid
         read = False
         for key in ("state", *RANGES):
             value = getattr(boiler, key)
@@ -145,6 +144,8 @@ class BoilerDisplay:
             self._values[key] = _Value(value, now)
             read = True
         if read:
+            # Only a grid that read values is good to start from next time.
+            self._grid = grid
             self._last_success = now
             self.reason = None
             self._set_problem(False)
