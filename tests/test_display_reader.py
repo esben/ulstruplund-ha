@@ -20,6 +20,14 @@ EXPECTED = {
     "running_71.7C.jpg": BoilerStatus("Træpiller Drift", 36, 71.7, 12.2, 0.44),
     "running_72.5C.jpg": BoilerStatus("Træpiller Drift", 35, 72.5, 10.0, 0.0),
     "dark_71.6C.jpg": BoilerStatus("Træpiller Drift", 43, 71.6, 11.6, 0.41),
+    # Room light off, only the backlight
+    "night_72.0C.jpg": BoilerStatus("Træpiller Drift", 34, 72.0, 10.2, 0.3),
+    "overcast_71.0C.jpg": BoilerStatus("Træpiller Drift", 40, 71.0, 10.0, 0.34),
+    "dusk_72.4C.jpg": BoilerStatus("Træpiller Drift", 37, 72.4, 9.3, 0.3),
+    # The burner being cleaned: the state takes the whole line
+    "cleaning_70.3C.jpg": BoilerStatus("Renser Brænder", None, 70.3, 10.3, 0.45),
+    # From the H.265 stream, as Home Assistant gets it
+    "h265_night.jpg": BoilerStatus("Træpiller Drift", 36, 72.0, 9.3, 0.37),
 }
 
 # Sun from the window washes out the display; (temperature, oxygen, feed pulse)
@@ -53,6 +61,15 @@ def test_reads_main_screen(name):
     assert reading.status is Status.OK
     assert reading.lines[1].startswith("▶Temperatur")
     assert parse(reading) == EXPECTED[name]
+
+
+def test_h265_glare_from_earlier_grid():
+    """Daylight on the scratched glass, in the noisier H.265 stream."""
+    grid = read_display(image("h265_night.jpg")).grid
+    boiler = parse(read_display(image("h265_glare.jpg"), grid))
+    assert (boiler.state, boiler.output) == ("Træpiller Drift", 36)
+    assert (boiler.temperature, boiler.feed_pulse) == (72.4, 0.35)
+    assert boiler.oxygen in (None, 9.9)
 
 
 @pytest.mark.parametrize(
@@ -96,6 +113,20 @@ def test_reads_in_sunlight_from_earlier_grid(name):
     grid = read_display(image("dark_71.6C.jpg")).grid
     boiler = parse(read_display(image(name), grid))
     assert (boiler.temperature, boiler.oxygen, boiler.feed_pulse) == SUNLIT[name]
+
+
+def test_strong_sun_reads_nothing_wrong():
+    """Where the display is barely readable, values are left out, not guessed."""
+    grid = read_display(image("dark_71.6C.jpg")).grid
+    for hint in (None, grid):
+        boiler = parse(read_display(image("strong_sun.jpg"), hint))
+        if boiler is None:
+            continue
+        # As far as can be seen: 3?%, 71.?°C, 10.6%, 0.36s
+        assert boiler.output in (None, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39)
+        assert boiler.temperature in (None, 71.6, 71.8)
+        assert boiler.oxygen in (None, 10.6)
+        assert boiler.feed_pulse in (None, 0.36)
 
 
 def test_out_of_focus():

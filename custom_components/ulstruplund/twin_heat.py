@@ -26,6 +26,14 @@ VALUE_ALPHABET = "0123456789.-%°Cs "
 # Labels must match this fraction of their characters; unclear cells match.
 MIN_LABEL_MATCH = 0.8
 
+# State lines seen on the display, as shown. A line with unclear cells is
+# taken to be one of these when it fits its glyphs well enough: lines with
+# the state read clearly fit with a mean error of at most 0.10 and a cell
+# error of at most 0.19, other lines no better than 0.15 and 0.43.
+KNOWN_STATES = ("Træpiller Drift", "** Renser Brænder **")
+MAX_STATE_ERROR = 0.12
+MAX_STATE_CELL_ERROR = 0.3
+
 
 @dataclass(frozen=True)
 class BoilerStatus:
@@ -79,6 +87,25 @@ def _line(reading: Reading, label: str) -> int | None:
     return None
 
 
+def _state(reading: Reading, row: int, end: int) -> str | None:
+    """The state in the row's first end cells, without decoration."""
+    text = reading.text(row, 0, end)
+    if UNKNOWN in text:
+        text = ""
+        for known in KNOWN_STATES:
+            if len(known) > end:
+                continue
+            errors = reading.match_errors(row, 0, known.ljust(end))
+            if (
+                errors is not None
+                and errors.mean() <= MAX_STATE_ERROR
+                and errors.max() <= MAX_STATE_CELL_ERROR
+            ):
+                text = known
+                break
+    return text.strip(" *") or None
+
+
 def parse(reading: Reading) -> BoilerStatus | None:
     """The boiler's values, or None if the main screen is not shown."""
     if reading.errors is None:
@@ -101,14 +128,17 @@ def parse(reading: Reading) -> BoilerStatus | None:
         value = _value(reading, row, VALUE_START, pattern)
         return float(value) if value is not None else None
 
-    # The state and output are on the line above the temperature.
+    # The state and output are on the line above the temperature; some
+    # states take the whole line, without the output.
     state = output = None
     if (row := rows["temperature"]) is not None and row > 0:
-        label = reading.text(row - 1, 0, VALUE_START + 2).strip()
-        if label and UNKNOWN not in label:
-            state = label
-        if (value := _value(reading, row - 1, VALUE_START + 2, r"(\d{1,3})%")):
+        if value := _value(reading, row - 1, VALUE_START + 2, r"(\d{1,3})%"):
             output = int(value)
+            state = _state(reading, row - 1, VALUE_START + 2)
+        else:
+            state = _state(reading, row - 1, COLS) or _state(
+                reading, row - 1, VALUE_START + 2
+            )
 
     return BoilerStatus(
         state=state,
