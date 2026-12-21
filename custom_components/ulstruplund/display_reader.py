@@ -352,10 +352,40 @@ _INK_U, _INK_V = (a.ravel() for a in _glyph_points())
 _GAP_U, _GAP_V = _gap_points()
 
 
+def _intensity(image: Image.Image) -> np.ndarray:
+    """How bright each pixel is, as the dots differ from the background in.
+
+    Half brightness, half greenness: sunlight, haze and dust on the glass add
+    white light, which brightens the dots too but leaves their greenness,
+    while the LCD background is green and the dots are not.
+    """
+    rgb = np.asarray(image.convert("RGB"), float)
+    green = np.clip((rgb[..., 1] - (rgb[..., 0] + rgb[..., 2]) / 2) * 3, 0, 255)
+    return (green + np.asarray(image.convert("L"), float)) / 2
+
+
 def _darkness(gray: np.ndarray, dot: float) -> np.ndarray:
     """How much darker than the local background each pixel is, in percent."""
-    img = Image.fromarray(gray.astype(np.uint8))
-    background = np.asarray(img.filter(ImageFilter.GaussianBlur(3 * dot)), float)
+    img = Image.fromarray(np.clip(gray, 0, 255).astype(np.uint8))
+    # Remove specks of lit dust, which are much smaller than a dot.
+    img = img.filter(ImageFilter.MedianFilter(max(3, int(dot / 3) | 1)))
+    # The background is the brightest in each neighbourhood, so that the
+    # dark dots do not darken it. Found on blocks of a third of a dot, as
+    # a max filter of the full image is slow.
+    arr = np.asarray(img)
+    f = max(1, int(dot / 3))
+    h, w = arr.shape[0] // f * f, arr.shape[1] // f * f
+    blocks = arr[:h, :w].reshape(h // f, f, w // f, f).max(axis=(1, 3))
+    background = np.asarray(
+        Image.fromarray(blocks)
+        .filter(ImageFilter.MaxFilter(int(1.5 * dot / f) | 1))
+        .filter(ImageFilter.GaussianBlur(1.5 * dot / f))
+        .resize((w, h), Image.Resampling.BILINEAR),
+        float,
+    )
+    background = np.pad(
+        background, ((0, arr.shape[0] - h), (0, arr.shape[1] - w)), mode="edge"
+    )
     smooth = np.asarray(img.filter(ImageFilter.BoxBlur(max(1, round(dot / 5)))), float)
     return (background - smooth) / np.maximum(background, 1) * 100
 
@@ -381,15 +411,17 @@ def _fit_grid(
             m[i, j] = 1
             moves.extend([m, -m])
     moves.extend(np.tile(m, (4, 1)) for m in ((1, 0), (-1, 0), (0, 1), (0, -1)))
+    # Take the best move each round: taking the first that helps can lock
+    # the grid a few dots off when it starts far from the text.
     best = score(corners)
     for step in steps:
         for _ in range(20):
-            improved = False
+            start = corners
             for m in moves:
-                candidate = corners + m * step * dot
+                candidate = start + m * step * dot
                 if (s := score(candidate)) > best:
-                    best, corners, improved = s, candidate, True
-            if not improved:
+                    best, corners = s, candidate
+            if corners is start:
                 break
     return corners
 
@@ -474,7 +506,7 @@ def _read_at(
     y1 = min(int(corners[:, 1].max() + margin), height)
     if x1 - x0 < COLS * CELL_W or y1 - y0 < ROWS * CELL_H:
         return Reading(Status.NOT_VISIBLE)
-    gray = np.asarray(image.convert("L").crop((x0, y0, x1, y1)), float)
+    gray = _intensity(image.crop((x0, y0, x1, y1)))
     dark = _darkness(gray, dot)
     corners = _fit_grid(dark, corners - (x0, y0), dot, steps)
     h = homography(_GRID, corners)

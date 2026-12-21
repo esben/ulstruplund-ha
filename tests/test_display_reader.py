@@ -28,6 +28,9 @@ EXPECTED = {
     "cleaning_70.3C.jpg": BoilerStatus("Renser Brænder", None, 70.3, 10.3, 0.45),
     # From the H.265 stream, as Home Assistant gets it
     "h265_night.jpg": BoilerStatus("Træpiller Drift", 36, 72.0, 9.3, 0.37),
+    "h265_dawn.jpg": BoilerStatus("Træpiller Drift", 28, 72.5, 12.6, 0.42),
+    # Zoomed from 2.8 to 3.0 mm: the display grew and turned a little.
+    "zoom_3.0.jpg": BoilerStatus("Træpiller Drift", 44, 72.3, 10.9, 0.55),
 }
 
 # Sun from the window washes out the display; (temperature, oxygen, feed pulse)
@@ -127,6 +130,14 @@ def test_strong_sun_reads_nothing_wrong():
         assert boiler.temperature in (None, 71.6, 71.8)
         assert boiler.oxygen in (None, 10.6)
         assert boiler.feed_pulse in (None, 0.36)
+
+
+def test_dusty_glass_in_sunlight():
+    """Sun on dust and smears: the text shows mostly in its colour."""
+    boiler = parse(read_display(image("dusty.jpg")))
+    # As far as can be seen: ?%, 71.5°C, 11.6%, 0.57s
+    assert (boiler.temperature, boiler.oxygen, boiler.feed_pulse) == (71.5, 11.6, 0.57)
+    assert boiler.output in (None, 43)
 
 
 def test_out_of_focus():

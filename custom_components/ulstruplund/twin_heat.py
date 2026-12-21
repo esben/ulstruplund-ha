@@ -67,14 +67,21 @@ def _label_matches(text: str, label: str) -> bool:
     return same >= MIN_LABEL_MATCH * len(label) and known >= len(label) / 2
 
 
-def _value(reading: Reading, row: int, start: int, pattern: str) -> str | None:
-    """The value in the row's field matching pattern.
+def _value(
+    reading: Reading, row: int, start: int, number: str, unit: str
+) -> str | None:
+    """The number followed by the unit in the row's field.
 
     Unclear cells separated from the value by a blank are ignored: they are
-    specks, not part of the value.
+    specks, not part of the value. So is anything after the unit, which ends
+    the value. The unit's last character may be unclear, as the unit is known
+    from the label; then the value must end there.
     """
     text = reading.text(row, start, COLS, VALUE_ALPHABET)
-    if match := re.fullmatch(rf"(?:.* )?{pattern}(?: .*)?", f" {text} "):
+    clear = re.escape(unit)
+    unclear = re.escape(unit[:-1]) + re.escape(UNKNOWN)
+    pattern = rf"(?:.* )?({number})(?:{clear}.*|{unclear}(?: .*)?)"
+    if match := re.fullmatch(pattern, f" {text} "):
         return match.group(1)
     return None
 
@@ -89,20 +96,21 @@ def _line(reading: Reading, label: str) -> int | None:
 
 def _state(reading: Reading, row: int, end: int) -> str | None:
     """The state in the row's first end cells, without decoration."""
+    # A known state that fits is taken even when the text reads clearly, as
+    # a letter lost to a speck can make it read as another, unknown text.
+    for known in KNOWN_STATES:
+        if len(known) > end:
+            continue
+        errors = reading.match_errors(row, 0, known.ljust(end))
+        if (
+            errors is not None
+            and errors.mean() <= MAX_STATE_ERROR
+            and errors.max() <= MAX_STATE_CELL_ERROR
+        ):
+            return known.strip(" *")
     text = reading.text(row, 0, end)
     if UNKNOWN in text:
-        text = ""
-        for known in KNOWN_STATES:
-            if len(known) > end:
-                continue
-            errors = reading.match_errors(row, 0, known.ljust(end))
-            if (
-                errors is not None
-                and errors.mean() <= MAX_STATE_ERROR
-                and errors.max() <= MAX_STATE_CELL_ERROR
-            ):
-                text = known
-                break
+        return None
     return text.strip(" *") or None
 
 
@@ -122,17 +130,17 @@ def parse(reading: Reading) -> BoilerStatus | None:
         if rows["feed_pulse"] == rows["temperature"] + 2:
             rows["oxygen"] = rows["temperature"] + 1
 
-    def number(key: str, pattern: str) -> float | None:
+    def number(key: str, pattern: str, unit: str) -> float | None:
         if (row := rows[key]) is None:
             return None
-        value = _value(reading, row, VALUE_START, pattern)
+        value = _value(reading, row, VALUE_START, pattern, unit)
         return float(value) if value is not None else None
 
     # The state and output are on the line above the temperature; some
     # states take the whole line, without the output.
     state = output = None
     if (row := rows["temperature"]) is not None and row > 0:
-        if value := _value(reading, row - 1, VALUE_START + 2, r"(\d{1,3})%"):
+        if value := _value(reading, row - 1, VALUE_START + 2, r"\d{1,3}", "%"):
             output = int(value)
             state = _state(reading, row - 1, VALUE_START + 2)
         else:
@@ -143,8 +151,7 @@ def parse(reading: Reading) -> BoilerStatus | None:
     return BoilerStatus(
         state=state,
         output=output,
-        # The unit is known from the label, so it may be unclear.
-        temperature=number("temperature", r"(-?\d{1,3}\.\d)°[C?]"),
-        oxygen=number("oxygen", r"(\d{1,2}\.\d)[%?]"),
-        feed_pulse=number("feed_pulse", r"(\d{1,2}\.\d\d)[s?]"),
+        temperature=number("temperature", r"-?\d{1,3}\.\d", "°C"),
+        oxygen=number("oxygen", r"\d{1,2}\.\d", "%"),
+        feed_pulse=number("feed_pulse", r"\d{1,2}\.\d\d", "s"),
     )
