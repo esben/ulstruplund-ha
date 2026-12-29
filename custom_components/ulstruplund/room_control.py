@@ -181,3 +181,59 @@ class TrvTracker:
             if self.override_until
             else None
         }
+
+
+class FloorReason(StrEnum):
+    """What the floor loop did last (exposed as an attribute)."""
+
+    WAITING = "waiting"
+    RAISE = "raise"
+    LOWER = "lower"
+    KEEP = "keep"
+    AT_MAX = "at_max"
+    AT_COMFORT_MIN = "at_comfort_min"
+    COMFORT_MIN_RAISED = "comfort_min_raised"
+
+
+@dataclass(frozen=True)
+class FloorSettings:
+    """How the floor setpoint follows the radiators."""
+
+    # Floor setpoint change per step (°C)
+    step: float = 0.2
+    # Raise the floor when the radiators' average excess over their minimum
+    # is above this (%)
+    raise_above: float = 15.0
+    # Lower the floor when the room is this much above target (°C) ...
+    lower_margin: float = 0.3
+    # ... and the radiators' average excess is below this (%), i.e. they are
+    # at their minimum
+    at_minimum_below: float = 1.0
+
+
+def floor_decision(
+    *,
+    setpoint: float,
+    comfort_min: float,
+    maximum: float,
+    excess: float,
+    room_temp: float,
+    target: float,
+    settings: FloorSettings,
+) -> tuple[float, FloorReason]:
+    """Next floor setpoint from the averages over the last interval.
+
+    The floor is the preferred heat source: when the radiators keep working
+    above their minimum, the floor is raised; when they are at their minimum
+    and the room is still too warm, the floor is lowered, but never below the
+    comfort minimum.
+    """
+    if excess > settings.raise_above:
+        if setpoint >= maximum:
+            return maximum, FloorReason.AT_MAX
+        return round(min(setpoint + settings.step, maximum), 2), FloorReason.RAISE
+    if excess < settings.at_minimum_below and room_temp > target + settings.lower_margin:
+        if setpoint <= comfort_min:
+            return comfort_min, FloorReason.AT_COMFORT_MIN
+        return round(max(setpoint - settings.step, comfort_min), 2), FloorReason.LOWER
+    return setpoint, FloorReason.KEEP

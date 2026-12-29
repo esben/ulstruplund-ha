@@ -7,10 +7,13 @@ import pytest
 from custom_components.ulstruplund.room_control import (
     COME_BACK_GRACE,
     DraughtSettings,
+    FloorReason,
+    FloorSettings,
     PiController,
     TrvTracker,
     draught_factor,
     draught_minimum,
+    floor_decision,
 )
 
 T0 = datetime(2026, 12, 29, 12, 0, tzinfo=UTC)
@@ -165,3 +168,46 @@ def test_came_back():
     assert write(tracker, 10, T0 + 60 * MIN) == 10
     assert not tracker.reported(97, T0 + 65 * MIN, OVERRIDE)
     assert tracker.reported(97, T0 + 60 * MIN + COME_BACK_GRACE, OVERRIDE)
+
+
+FLOOR = FloorSettings()
+
+
+def decide_floor(setpoint=32.4, excess=5.0, room=22.5, comfort_min=32.0, maximum=33.0):
+    return floor_decision(
+        setpoint=setpoint,
+        comfort_min=comfort_min,
+        maximum=maximum,
+        excess=excess,
+        room_temp=room,
+        target=22.5,
+        settings=FLOOR,
+    )
+
+
+def test_floor_raised_when_radiators_work():
+    assert decide_floor(excess=20.0) == (32.6, FloorReason.RAISE)
+
+
+def test_floor_raise_stops_at_max():
+    assert decide_floor(setpoint=32.9, excess=20.0) == (33.0, FloorReason.RAISE)
+    assert decide_floor(setpoint=33.0, excess=20.0) == (33.0, FloorReason.AT_MAX)
+
+
+def test_floor_lowered_when_room_warm_and_radiators_at_minimum():
+    assert decide_floor(excess=0.5, room=22.9) == (32.2, FloorReason.LOWER)
+
+
+def test_floor_lower_stops_at_comfort_min():
+    assert decide_floor(setpoint=32.1, excess=0.0, room=23.0) == (32.0, FloorReason.LOWER)
+    assert decide_floor(setpoint=32.0, excess=0.0, room=23.0) == (
+        32.0,
+        FloorReason.AT_COMFORT_MIN,
+    )
+
+
+def test_floor_kept_in_between():
+    # Radiators working a little
+    assert decide_floor(excess=10.0, room=23.0) == (32.4, FloorReason.KEEP)
+    # At their minimum, room only slightly warm
+    assert decide_floor(excess=0.0, room=22.7) == (32.4, FloorReason.KEEP)

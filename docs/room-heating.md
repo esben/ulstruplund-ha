@@ -1,7 +1,7 @@
 # Room heating: floor heating and radiators together (design)
 
-Status: step 1 (radiator loop) implemented, see the README; step 2 (floor
-loop) not yet.
+Status: implemented (radiator loop in 0.3.0, floor loop after 0.3.1); see the
+README for the user documentation.
 
 ## Goal
 
@@ -254,7 +254,8 @@ elif excess ≈ 0 and room > target + lower_margin: floor setpoint −= step
 floor setpoint is kept within [comfort_min, max]
 ```
 
-The new setpoint is sent to all floor thermostats with
+The excess uses the positions the TRVs report, so a radiator turned up by
+hand counts too. The new setpoint is sent to all floor thermostats with
 `climate.set_temperature`. Changing the comfort minimum in the UI moves the
 floor setpoint up to it immediately; lowering it lets the floor loop go down
 step by step.

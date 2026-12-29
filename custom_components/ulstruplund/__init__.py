@@ -20,6 +20,7 @@ from .const import (
     CONF_ADAPTIVE,
     CONF_BOILER_DISPLAY,
     CONF_CAMERA,
+    CONF_COMFORT_MIN,
     CONF_COLD_TOLERANCE,
     CONF_CONTROL,
     CONF_COOLING_COEFFICIENT,
@@ -29,6 +30,7 @@ from .const import (
     CONF_DRAUGHT_OFF_TEMP,
     CONF_DRAUGHT_REF_TEMP,
     CONF_DRAUGHT_REF_WIND,
+    CONF_FLOOR,
     CONF_FLOOR_HEATING,
     CONF_FLOOR_TEMP,
     CONF_GROUPS,
@@ -37,11 +39,14 @@ from .const import (
     CONF_IEEE,
     CONF_INFLOW_TEMP,
     CONF_INTEGRAL_TIME,
+    CONF_INTERVAL,
     CONF_KP,
     CONF_LAG,
     CONF_LIGHT,
     CONF_LIGHTS,
+    CONF_LOWER_MARGIN,
     CONF_MANUAL_TIMEOUT,
+    CONF_MAX,
     CONF_MAX_TEMP,
     CONF_MIN_SWITCH_INTERVAL,
     CONF_MIN_TEMP,
@@ -55,6 +60,7 @@ from .const import (
     CONF_OVERRIDE_DURATION,
     CONF_POSITION_DEADBAND,
     CONF_RADIATORS,
+    CONF_RAISE_ABOVE,
     CONF_REMOTES,
     CONF_REVERSE_FLOW_MARGIN,
     CONF_ROOM_HEATING,
@@ -62,8 +68,10 @@ from .const import (
     CONF_SCAN_INTERVAL,
     CONF_SENSOR,
     CONF_SETPOINT,
+    CONF_STEP,
     CONF_SUNRISE_OFFSET,
     CONF_SUNSET_OFFSET,
+    CONF_THERMOSTATS,
     CONF_TARGET,
     CONF_TRV,
     CONF_VALVE,
@@ -77,9 +85,12 @@ from .const import (
     DEFAULT_DRAUGHT_OFF_TEMP,
     DEFAULT_DRAUGHT_REF_TEMP,
     DEFAULT_DRAUGHT_REF_WIND,
+    DEFAULT_FLOOR_INTERVAL,
+    DEFAULT_FLOOR_STEP,
     DEFAULT_HOT_TOLERANCE,
     DEFAULT_INTEGRAL_TIME,
     DEFAULT_KP,
+    DEFAULT_LOWER_MARGIN,
     DEFAULT_MANUAL_TIMEOUT,
     DEFAULT_MAX_TEMP,
     DEFAULT_MIN_SWITCH_INTERVAL,
@@ -90,6 +101,7 @@ from .const import (
     DEFAULT_ON_BRIGHTNESS,
     DEFAULT_OVERRIDE_DURATION,
     DEFAULT_POSITION_DEADBAND,
+    DEFAULT_RAISE_ABOVE,
     DEFAULT_REVERSE_FLOW_MARGIN,
     DEFAULT_ROOM_MAX_TEMP,
     DEFAULT_ROOM_MIN_TEMP,
@@ -168,6 +180,34 @@ RADIATOR_SCHEMA = vol.Schema(
 )
 
 
+def _validate_floor(conf: ConfigType) -> ConfigType:
+    if conf[CONF_COMFORT_MIN] > conf[CONF_MAX]:
+        raise vol.Invalid(f"{CONF_COMFORT_MIN} must not be above {CONF_MAX}")
+    return conf
+
+
+FLOOR_SCHEMA = vol.All(
+    vol.Schema(
+        {
+            vol.Required(CONF_THERMOSTATS): vol.All(
+                cv.ensure_list, vol.Length(min=1), [cv.entity_domain("climate")]
+            ),
+            vol.Required(CONF_COMFORT_MIN): vol.Coerce(float),
+            vol.Required(CONF_MAX): vol.Coerce(float),
+            vol.Optional(CONF_STEP, default=DEFAULT_FLOOR_STEP): COEFFICIENT,
+            vol.Optional(
+                CONF_INTERVAL, default=DEFAULT_FLOOR_INTERVAL
+            ): cv.positive_time_period,
+            vol.Optional(CONF_RAISE_ABOVE, default=DEFAULT_RAISE_ABOVE): PERCENT,
+            vol.Optional(
+                CONF_LOWER_MARGIN, default=DEFAULT_LOWER_MARGIN
+            ): vol.All(vol.Coerce(float), vol.Range(min=0)),
+        }
+    ),
+    _validate_floor,
+)
+
+
 def _validate_room_heating(conf: ConfigType) -> ConfigType:
     if conf[CONF_DRAUGHT_REF_TEMP] >= conf[CONF_DRAUGHT_OFF_TEMP]:
         raise vol.Invalid(
@@ -190,6 +230,7 @@ ROOM_HEATING_SCHEMA = vol.Schema(
         vol.Optional(CONF_MIN_TEMP, default=DEFAULT_ROOM_MIN_TEMP): vol.Coerce(float),
         vol.Optional(CONF_MAX_TEMP, default=DEFAULT_ROOM_MAX_TEMP): vol.Coerce(float),
         vol.Optional(CONF_WEATHER): cv.entity_domain("weather"),
+        vol.Optional(CONF_FLOOR): FLOOR_SCHEMA,
         vol.Required(CONF_RADIATORS): vol.All(
             cv.ensure_list, vol.Length(min=1), [RADIATOR_SCHEMA]
         ),

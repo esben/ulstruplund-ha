@@ -171,8 +171,10 @@ Keeps a room at a target temperature with radiators that have Shelly BLU TRVs
 The TRVs are put in manual mode, and their valve positions are set from a PI
 controller on the room temperature. Each radiator can be kept open at a
 minimum against cold air dropping down from the window, depending on the
-outdoor temperature and wind. See [docs/room-heating.md](docs/room-heating.md)
-for the design, including the planned control of the floor heating setpoint.
+outdoor temperature and wind. Optionally, it also moves the setpoint of the
+room's floor heating, so the floor carries the steady load and the radiators
+only handle quick changes. See [docs/room-heating.md](docs/room-heating.md)
+for the design.
 
 ```yaml
 ulstruplund:
@@ -184,6 +186,12 @@ ulstruplund:
         - sensor.shelly_blu_h_t_display_zb_temperature
       target: 22.5
       weather: weather.forecast_home
+      floor:
+        thermostats:
+          - climate.office_floor_loop_1
+          - climate.office_floor_loop_2
+        comfort_min: 32
+        max: 33
       radiators:
         - trv: office_trv_1
           name: TRV 1
@@ -205,6 +213,7 @@ ulstruplund:
 | `target` | 21.0 | Initial room target (the restored value wins after the first start) |
 | `min_temp` / `max_temp` | 15.0 / 28.0 | Target range in the UI |
 | `weather` | none | Weather entity for the outdoor temperature and wind speed; without it, the draught minimum is always `draught_min` |
+| `floor` | none | Floor heating to control, see below; without it, the floor setpoint is left alone |
 | `radiators` | required | The radiators, see below |
 | `kp` | 20 | Gain: valve opening per °C below the target, % |
 | `integral_time` | 01:00:00 | Integral time: below the target by 1 °C, the opening grows by `kp` per this time |
@@ -223,6 +232,18 @@ Radiators:
 | `trv` | required | The TRV's object id: its entities are `switch.<trv>_manual_mode`, `number.<trv>_valve_position` and `climate.<trv>` |
 | `name` | `trv` | Name used for its draught minimum entity |
 | `draught_min` | 0 | Initial draught minimum at the reference conditions, % |
+
+Floor:
+
+| Option | Default | |
+|---|---|---|
+| `thermostats` | required | Floor thermostats (`floor_heating` entries) whose setpoint is controlled |
+| `comfort_min` | required | Initial comfort minimum: the floor setpoint never goes below it, °C |
+| `max` | required | Highest floor setpoint, °C |
+| `step` | 0.2 | Floor setpoint change per step, °C |
+| `interval` | 02:00:00 | Time between floor decisions, each from the averages since the last one |
+| `raise_above` | 15 | Raise the floor when the radiators are open this much above their minimum on average, % |
+| `lower_margin` | 0.3 | Lower the floor when the room is this much above the target on average, and the radiators are at their minimum, °C |
 
 Every minute, the controller computes a heat demand from 0 to 100 % from how
 far the room is below the target, and how long it has been. Each TRV is set to
@@ -245,9 +266,24 @@ The `radiators` attribute shows each radiator's minimum, position and override.
 The `demand`, `draught_factor` and `control_reason` attributes show what the
 controller is doing.
 
+With `floor`, the floor setpoint is moved so the radiators can go back to
+their minimum: every `interval`, if the radiators have been open more than
+`raise_above` above their minimum on average, the floor setpoint is raised by
+`step`; if they have been at their minimum and the room has been more than
+`lower_margin` above the target, it is lowered by `step`. It stays between the
+comfort minimum and `max`. The comfort minimum is set with
+`number.<name>_floor_comfort_minimum` (e.g.
+`number.office_heating_floor_comfort_minimum`), e.g. lower in summer; the floor
+setpoint follows a raised comfort minimum at once. The floor thermostats keep
+their own control and safety logic; only their setpoint is changed. While the
+room heating is on, it owns their setpoint: one changed by hand is set back
+within a minute. The `floor_setpoint`, `floor_reason`, `floor_excess` and
+`floor_next_decision` attributes show what the floor loop is doing.
+
 Turning the room heating off hands the TRVs back to their own control: manual
-mode off, with the room target as their setpoint. The same happens when no room
-sensor has been available for 15 minutes; control resumes when one is back. A
+mode off, with the room target as their setpoint, and leaves the floor setpoint
+as it is. The same happens when no room sensor has been available for 15
+minutes; control resumes when one is back. A
 TRV that was unavailable, or that is found out of manual mode, is put back in
 manual mode and its position written again. Positions it reports in the first
 10 minutes after coming back are not taken as an override, as it recalibrates

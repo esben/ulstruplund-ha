@@ -54,21 +54,29 @@ from homeassistant.util import dt as dt_util
 from homeassistant.util.unit_conversion import SpeedConverter, TemperatureConverter
 
 from .const import (
+    CONF_COMFORT_MIN,
     CONF_DRAUGHT_CAP,
     CONF_DRAUGHT_MIN,
     CONF_DRAUGHT_OFF_TEMP,
     CONF_DRAUGHT_REF_TEMP,
     CONF_DRAUGHT_REF_WIND,
+    CONF_FLOOR,
     CONF_INTEGRAL_TIME,
+    CONF_INTERVAL,
     CONF_KP,
+    CONF_LOWER_MARGIN,
+    CONF_MAX,
     CONF_MAX_TEMP,
     CONF_MIN_TEMP,
     CONF_MIN_WRITE_INTERVAL,
     CONF_OVERRIDE_DURATION,
     CONF_POSITION_DEADBAND,
     CONF_RADIATORS,
+    CONF_RAISE_ABOVE,
     CONF_ROOM_TEMP,
+    CONF_STEP,
     CONF_TARGET,
+    CONF_THERMOSTATS,
     CONF_TRV,
     CONF_WEATHER,
     DOMAIN,
@@ -76,11 +84,14 @@ from .const import (
 from .floor_model import History, time_weighted_mean
 from .room_control import (
     DraughtSettings,
+    FloorReason,
+    FloorSettings,
     PiController,
     Reason,
     TrvTracker,
     draught_factor,
     draught_minimum,
+    floor_decision,
 )
 
 _LOGGER = logging.getLogger(__name__)
@@ -94,8 +105,14 @@ WEATHER_WINDOW = timedelta(hours=1)
 WEATHER_GRACE = timedelta(hours=3)
 # How long to wait before asking a TRV again to go into manual mode
 MANUAL_RETRY = timedelta(minutes=5)
+# A floor thermostat whose setpoint differs from the floor setpoint is set
+# again after this long, e.g. when it did not take it
+FLOOR_RESEND = timedelta(minutes=10)
 # How long to wait for the number entities to restore the draught minimums
 SETTINGS_TIMEOUT = 60
+
+
+COMFORT_MIN_KEY = "floor_comfort_min"
 
 
 class RadiatorSettings:
@@ -127,14 +144,22 @@ class RoomSettings:
         self.id: str = conf[CONF_ID]
         self.name: str = conf.get(CONF_NAME, self.id)
         self.radiators = [RadiatorSettings(radiator) for radiator in conf[CONF_RADIATORS]]
+        self.floor: ConfigType | None = conf.get(CONF_FLOOR)
+        # Comfort minimum for the floor (changeable in the UI)
+        self.comfort_min: float | None = (
+            self.floor[CONF_COMFORT_MIN] if self.floor is not None else None
+        )
         self._listeners: list[CALLBACK_TYPE] = []
-        # Set when the number entities have restored the draught minimums
+        # Set when the number entities have restored their values
         self.restored = asyncio.Event()
         self._pending = {radiator.trv for radiator in self.radiators}
+        if self.floor is not None:
+            self._pending.add(COMFORT_MIN_KEY)
 
     @callback
-    def async_radiator_restored(self, trv: str) -> None:
-        self._pending.discard(trv)
+    def async_restored(self, key: str) -> None:
+        """A number entity has restored its value (key: TRV or COMFORT_MIN_KEY)."""
+        self._pending.discard(key)
         if not self._pending:
             self.restored.set()
 
@@ -196,6 +221,28 @@ class RoomHeating(ClimateEntity, RestoreEntity):
         self._room_unavailable_since: datetime | None = None
         self._reason = Reason.OFF
         self._started = False
+        floor = settings.floor
+        self._floor_thermostats: list[str] = floor[CONF_THERMOSTATS] if floor else []
+        self._floor_max: float | None = floor[CONF_MAX] if floor else None
+        self._floor_interval: timedelta = floor[CONF_INTERVAL] if floor else timedelta(0)
+        self._floor_settings = (
+            FloorSettings(
+                step=floor[CONF_STEP],
+                raise_above=floor[CONF_RAISE_ABOVE],
+                lower_margin=floor[CONF_LOWER_MARGIN],
+            )
+            if floor
+            else FloorSettings()
+        )
+        self._floor_setpoint: float | None = None
+        self._floor_last_change: datetime | None = None
+        self._floor_reason = FloorReason.WAITING
+        # Start of the window the next floor decision averages over
+        self._floor_window_start: datetime | None = None
+        self._excess: History[float | None] = History()
+        self._room_history: History[float | None] = History()
+        # What was last sent to each floor thermostat, and when
+        self._floor_sent: dict[str, tuple[float, datetime]] = {}
 
     async def async_added_to_hass(self) -> None:
         await super().async_added_to_hass()
@@ -210,6 +257,11 @@ class RoomHeating(ClimateEntity, RestoreEntity):
             for trv, saved in data.get("trvs", {}).items():
                 if trv in self._trackers and (until := saved.get("override_until")):
                     self._trackers[trv].override_until = dt_util.parse_datetime(until)
+            floor = data.get("floor", {})
+            if (setpoint := floor.get("setpoint")) is not None:
+                self._floor_setpoint = float(setpoint)
+            if last_change := floor.get("last_change"):
+                self._floor_last_change = dt_util.parse_datetime(last_change)
         self.async_on_remove(async_at_started(self.hass, self._async_at_started))
 
     @callback
@@ -253,6 +305,12 @@ class RoomHeating(ClimateEntity, RestoreEntity):
             {
                 "pi": self._pi.as_dict(),
                 "trvs": {trv: tracker.as_dict() for trv, tracker in self._trackers.items()},
+                "floor": {
+                    "setpoint": self._floor_setpoint,
+                    "last_change": self._floor_last_change.isoformat()
+                    if self._floor_last_change
+                    else None,
+                },
             }
         )
 
@@ -305,6 +363,23 @@ class RoomHeating(ClimateEntity, RestoreEntity):
                 radiator.trv: self._radiator_attributes(radiator, now)
                 for radiator in self._settings.radiators
             },
+            **(self._floor_attributes(now) if self._settings.floor else {}),
+        }
+
+    def _floor_attributes(self, now: datetime) -> dict:
+        start = self._floor_window_start
+        excess = time_weighted_mean(self._excess, start, now) if start else None
+        return {
+            "floor_setpoint": self._floor_setpoint,
+            "floor_comfort_min": self._settings.comfort_min,
+            "floor_reason": self._floor_reason,
+            "floor_excess": round(excess, 1) if excess is not None else None,
+            "floor_last_change": self._floor_last_change.isoformat()
+            if self._floor_last_change
+            else None,
+            "floor_next_decision": (start + self._floor_interval).isoformat()
+            if start
+            else None,
         }
 
     def _radiator_attributes(self, radiator: RadiatorSettings, now: datetime) -> dict:
@@ -447,7 +522,14 @@ class RoomHeating(ClimateEntity, RestoreEntity):
             self._pi.update(self._attr_target_temperature - room_temp, dt)
             for radiator in self._settings.radiators:
                 await self._async_control_radiator(radiator, now)
-        elif reason in (Reason.OFF, Reason.ROOM_SENSOR_UNAVAILABLE):
+            if self._settings.floor is not None:
+                await self._async_control_floor(now, room_temp)
+        else:
+            # The floor setpoint is left as it is, and the next decision
+            # averages over a full interval after control resumes
+            self._floor_window_start = None
+            self._floor_reason = FloorReason.WAITING
+        if reason in (Reason.OFF, Reason.ROOM_SENSOR_UNAVAILABLE):
             for radiator in self._settings.radiators:
                 await self._async_release(radiator)
         self.async_write_ha_state()
@@ -484,6 +566,92 @@ class RoomHeating(ClimateEntity, RestoreEntity):
             tracker.written(position, now)
             await self._async_call(
                 "number", "set_value", radiator.position_entity, {"value": position}
+            )
+
+    def _current_excess(self) -> float | None:
+        """Average over the radiators of how far they are open above their minimum."""
+        excesses = [
+            max(0.0, position - self._minimum(radiator))
+            for radiator in self._settings.radiators
+            if (position := self._position(radiator)) is not None
+        ]
+        return sum(excesses) / len(excesses) if excesses else None
+
+    async def _async_control_floor(self, now: datetime, room_temp: float) -> None:
+        comfort_min = self._settings.comfort_min
+        maximum = self._floor_max
+        assert comfort_min is not None and maximum is not None
+        if self._floor_setpoint is None:
+            self._floor_setpoint = self._floor_thermostat_setpoint() or comfort_min
+        self._excess.add(now, self._current_excess())
+        self._room_history.add(now, room_temp)
+        start = self._floor_window_start
+        if start is None:
+            start = self._floor_window_start = now
+
+        if self._floor_setpoint < comfort_min:
+            # The comfort minimum was raised: follow it at once
+            self._set_floor(comfort_min, FloorReason.COMFORT_MIN_RAISED, now)
+        elif self._floor_setpoint > maximum:
+            self._set_floor(maximum, FloorReason.AT_MAX, now)
+        elif now - start >= self._floor_interval:
+            excess = time_weighted_mean(self._excess, start, now)
+            room_mean = time_weighted_mean(self._room_history, start, now)
+            if excess is not None and room_mean is not None:
+                setpoint, reason = floor_decision(
+                    setpoint=self._floor_setpoint,
+                    comfort_min=comfort_min,
+                    maximum=maximum,
+                    excess=excess,
+                    room_temp=room_mean,
+                    target=self._attr_target_temperature,
+                    settings=self._floor_settings,
+                )
+                _LOGGER.info(
+                    "%s: floor %s to %.1f (radiators %.1f %% above minimum, room %.2f)",
+                    self.entity_id,
+                    reason,
+                    setpoint,
+                    excess,
+                    room_mean,
+                )
+                self._set_floor(setpoint, reason, now)
+            self._floor_window_start = now
+        self._excess.prune(self._floor_window_start)
+        self._room_history.prune(self._floor_window_start)
+        await self._async_apply_floor(now)
+
+    def _set_floor(self, setpoint: float, reason: FloorReason, now: datetime) -> None:
+        self._floor_reason = reason
+        if setpoint != self._floor_setpoint:
+            self._floor_setpoint = setpoint
+            self._floor_last_change = now
+            # The next decision averages over the time after this change
+            self._floor_window_start = now
+
+    def _floor_thermostat_setpoint(self) -> float | None:
+        for entity in self._floor_thermostats:
+            state = self.hass.states.get(entity)
+            if state is not None and (temp := state.attributes.get(ATTR_TEMPERATURE)) is not None:
+                return float(temp)
+        return None
+
+    async def _async_apply_floor(self, now: datetime) -> None:
+        """Send the floor setpoint to the floor thermostats that do not have it."""
+        setpoint = self._floor_setpoint
+        for entity in self._floor_thermostats:
+            state = self.hass.states.get(entity)
+            if state is None or state.state in (STATE_UNAVAILABLE, STATE_UNKNOWN):
+                continue
+            current = state.attributes.get(ATTR_TEMPERATURE)
+            if current is not None and abs(float(current) - setpoint) < 0.01:
+                continue
+            sent = self._floor_sent.get(entity)
+            if sent is not None and sent[0] == setpoint and now - sent[1] < FLOOR_RESEND:
+                continue
+            self._floor_sent[entity] = (setpoint, now)
+            await self._async_call(
+                "climate", "set_temperature", entity, {ATTR_TEMPERATURE: setpoint}
             )
 
     async def _async_release(self, radiator: RadiatorSettings) -> None:

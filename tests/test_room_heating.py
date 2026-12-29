@@ -349,3 +349,179 @@ async def test_restores_draught_minimum(hass: HomeAssistant):
     )
     calls = await setup(hass)
     assert calls.positions()["office_trv_3"] == [10]
+
+
+# Floor loop: real floor thermostats from the same integration
+
+LOOPS = ["climate.office_floor_loop_1", "climate.office_floor_loop_2"]
+COMFORT = "number.office_heating_floor_comfort_minimum"
+
+
+def floor_config(**floor) -> dict:
+    room = dict(CONFIG[DOMAIN]["room_heating"][0])
+    room["floor"] = {"thermostats": LOOPS, "comfort_min": 32, "max": 33, **floor}
+    return {
+        DOMAIN: {
+            "floor_heating": [
+                {
+                    "id": f"loop_{n}",
+                    "name": f"Office floor loop {n}",
+                    "floor_temp": f"sensor.floor_{n}",
+                    "valve": f"valve.loop_{n}",
+                    "setpoint": 32.5,
+                }
+                for n in (1, 2)
+            ],
+            "room_heating": [room],
+        }
+    }
+
+
+async def setup_floor(hass: HomeAssistant, *, room="23.1", config=None) -> Calls:
+    for n in (1, 2):
+        hass.states.async_set(f"sensor.floor_{n}", "32.5")
+        hass.states.async_set(f"valve.loop_{n}", "closed")
+    async_mock_service(hass, "valve", "open_valve")
+    async_mock_service(hass, "valve", "close_valve")
+    hass.states.async_set(ROOM, room)
+    hass.states.async_set(ROOM_2, "21.0")
+    hass.states.async_set(WEATHER, "cloudy", WEATHER_ATTRIBUTES)
+    for trv in TRVS:
+        hass.states.async_set(manual_entity(trv), "on")
+        hass.states.async_set(position_entity(trv), "0")
+    assert await async_setup_component(hass, "number", {})
+    async_mock_service(hass, "switch", "turn_on")
+    async_mock_service(hass, "switch", "turn_off")
+    calls = Calls(hass)
+    assert await async_setup_component(hass, DOMAIN, config or floor_config())
+    await hass.async_block_till_done()
+    return calls
+
+
+def floor_setpoints(hass: HomeAssistant) -> list[float]:
+    return [hass.states.get(loop).attributes[ATTR_TEMPERATURE] for loop in LOOPS]
+
+
+async def test_floor_lowered_when_room_warm(hass: HomeAssistant, freezer):
+    await setup_floor(hass, room="23.1")
+    state = hass.states.get(ENTITY)
+    assert state.attributes["floor_setpoint"] == 32.5
+    assert state.attributes["floor_comfort_min"] == 32.0
+    assert float(hass.states.get(COMFORT).state) == 32.0
+
+    # Radiators at their minimum and the room 0.6 °C above target: lowered
+    # after 2 hours, then every 2 hours, down to the comfort minimum
+    await tick(hass, freezer, 119)
+    assert floor_setpoints(hass) == [32.5, 32.5]
+    await tick(hass, freezer, 1)
+    assert floor_setpoints(hass) == [32.3, 32.3]
+    assert hass.states.get(ENTITY).attributes["floor_reason"] == "lower"
+    await tick(hass, freezer, 120)
+    assert floor_setpoints(hass) == [32.1, 32.1]
+    await tick(hass, freezer, 120)
+    assert floor_setpoints(hass) == [32.0, 32.0]
+    await tick(hass, freezer, 120)
+    assert floor_setpoints(hass) == [32.0, 32.0]
+    assert hass.states.get(ENTITY).attributes["floor_reason"] == "at_comfort_min"
+
+
+async def test_floor_raised_when_radiators_work(hass: HomeAssistant, freezer):
+    await setup_floor(hass, room="22.0")
+    # The radiators are well open: 40 % against minimums of 5, 5, 0, 0
+    for trv in TRVS:
+        await report(hass, trv, 40)
+    await tick(hass, freezer, 120)
+    assert floor_setpoints(hass) == [32.7, 32.7]
+    assert hass.states.get(ENTITY).attributes["floor_reason"] == "raise"
+    for _ in range(3):
+        await tick(hass, freezer, 120)
+    assert floor_setpoints(hass) == [33.0, 33.0]
+
+
+async def test_floor_kept_when_room_at_target(hass: HomeAssistant, freezer):
+    await setup_floor(hass, room="22.5")
+    await tick(hass, freezer, 120)
+    assert floor_setpoints(hass) == [32.5, 32.5]
+    assert hass.states.get(ENTITY).attributes["floor_reason"] == "keep"
+
+
+async def test_floor_follows_raised_comfort_minimum(hass: HomeAssistant):
+    await setup_floor(hass)
+    await hass.services.async_call(
+        "number", "set_value", {ATTR_ENTITY_ID: COMFORT, "value": 32.8}, blocking=True
+    )
+    await hass.async_block_till_done()
+    assert floor_setpoints(hass) == [32.8, 32.8]
+    assert hass.states.get(ENTITY).attributes["floor_reason"] == "comfort_min_raised"
+
+
+async def test_floor_below_comfort_minimum_at_start(hass: HomeAssistant):
+    mock_restore_cache(hass, [State(LOOPS[0], HVACMode.HEAT, {ATTR_TEMPERATURE: 31.0})])
+    await setup_floor(hass)
+    assert floor_setpoints(hass) == [32.0, 32.0]
+
+
+async def test_floor_setpoint_changed_by_hand_is_overwritten(hass: HomeAssistant, freezer):
+    await setup_floor(hass, room="22.5")
+    await tick(hass, freezer, 15)
+    await hass.services.async_call(
+        CLIMATE_DOMAIN,
+        SERVICE_SET_TEMPERATURE,
+        {ATTR_ENTITY_ID: LOOPS[1], ATTR_TEMPERATURE: 30.0},
+        blocking=True,
+    )
+    assert floor_setpoints(hass) == [32.5, 30.0]
+    await tick(hass, freezer, 1)
+    assert floor_setpoints(hass) == [32.5, 32.5]
+
+
+async def test_floor_left_alone_when_off(hass: HomeAssistant, freezer):
+    mock_restore_cache(hass, [State(ENTITY, HVACMode.OFF, {ATTR_TEMPERATURE: 22.5})])
+    await setup_floor(hass, room="23.1")
+    await hass.services.async_call(
+        CLIMATE_DOMAIN,
+        SERVICE_SET_TEMPERATURE,
+        {ATTR_ENTITY_ID: LOOPS[1], ATTR_TEMPERATURE: 30.0},
+        blocking=True,
+    )
+    await tick(hass, freezer, 240)
+    assert floor_setpoints(hass) == [32.5, 30.0]
+    assert hass.states.get(ENTITY).attributes["floor_reason"] == "waiting"
+
+
+async def test_floor_restored(hass: HomeAssistant, freezer):
+    mock_restore_cache_with_extra_data(
+        hass,
+        [
+            (
+                State(ENTITY, HVACMode.HEAT, {ATTR_TEMPERATURE: 22.5}),
+                {
+                    "pi": {"integral": 0.0},
+                    "trvs": {},
+                    "floor": {"setpoint": 32.3, "last_change": None},
+                },
+            ),
+            (
+                State(COMFORT, "31.5"),
+                {
+                    "native_max_value": 35,
+                    "native_min_value": 15,
+                    "native_step": 0.1,
+                    "native_unit_of_measurement": "°C",
+                    "native_value": 31.5,
+                },
+            ),
+        ],
+    )
+    await setup_floor(hass, room="23.1")
+    assert floor_setpoints(hass) == [32.3, 32.3]
+    assert hass.states.get(ENTITY).attributes["floor_comfort_min"] == 31.5
+    for _ in range(5):
+        await tick(hass, freezer, 120)
+    assert floor_setpoints(hass) == [31.5, 31.5]
+
+
+async def test_config_rejects_comfort_min_above_max(hass: HomeAssistant):
+    assert not await async_setup_component(
+        hass, DOMAIN, floor_config(comfort_min=34)
+    )
