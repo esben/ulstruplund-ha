@@ -393,8 +393,15 @@ Install via Marketplace (formerly HACS):
 3. Add the `ulstruplund:` configuration to `configuration.yaml` and restart
    Home Assistant.
 
-Updates appear in Marketplace like for any other integration; restart Home
-Assistant after installing one.
+Marketplace installs the GitHub releases, so a new version appears as an
+update when it is released, not when it is pushed. Restart Home Assistant
+after installing one. To go back to an earlier version, use Redownload on the
+integration in Marketplace and pick it.
+
+When the configuration needs a new option, update the integration first, then
+change `configuration.yaml`, then restart. Until the restart, the running Home
+Assistant still has the old version loaded, so Check configuration rejects the
+new option.
 
 Remove the corresponding pyscript code (`heat.py`, `light.py`) at the same
 time, so the two don't fight over the same valves and lights.
@@ -405,6 +412,21 @@ time, so the two don't fight over the same valves and lights.
 uv sync
 uv run pytest
 ```
+
+Commits on `main` are not installed by Marketplace until they are released.
+To release, set the new `version` in `manifest.json`, commit, and tag and
+release that commit:
+
+```sh
+git tag -a v0.3.2 -m 0.3.2
+git push origin main v0.3.2
+gh release create v0.3.2 --verify-tag --title 0.3.2 --notes "What changed"
+```
+
+To try a version in Home Assistant before releasing it, release it as a
+pre-release (`gh release create ... --prerelease`) and allow pre-releases
+(beta versions) for the integration in Marketplace; Marketplace only offers
+pre-releases when they are allowed.
 
 `floor_control.py`, `floor_model.py`, `room_control.py`, `light_control.py`,
 `styrbar.py`, `display_reader.py` and `twin_heat.py` contain the logic with no
