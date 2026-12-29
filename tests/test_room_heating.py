@@ -1,0 +1,330 @@
+"""Tests for the room heating climate entity and its number entities."""
+
+from datetime import timedelta
+
+from homeassistant.components.climate import (
+    DOMAIN as CLIMATE_DOMAIN,
+    SERVICE_SET_HVAC_MODE,
+    SERVICE_SET_TEMPERATURE,
+    HVACMode,
+)
+from homeassistant.const import (
+    ATTR_ENTITY_ID,
+    ATTR_TEMPERATURE,
+    EVENT_CALL_SERVICE,
+    STATE_UNAVAILABLE,
+)
+from homeassistant.core import HomeAssistant, State
+from homeassistant.setup import async_setup_component
+from pytest_homeassistant_custom_component.common import (
+    async_fire_time_changed,
+    async_mock_service,
+    mock_restore_cache,
+    mock_restore_cache_with_extra_data,
+)
+
+from custom_components.ulstruplund.const import DOMAIN
+
+ENTITY = "climate.office_heating"
+ROOM = "sensor.room"
+ROOM_2 = "sensor.room_2"
+WEATHER = "weather.home"
+TRVS = ["office_trv_1", "office_trv_2", "office_trv_3", "office_trv_4"]
+
+CONFIG = {
+    DOMAIN: {
+        "room_heating": [
+            {
+                "id": "office",
+                "name": "Office heating",
+                "room_temp": [ROOM, ROOM_2],
+                "target": 22.5,
+                "weather": WEATHER,
+                "radiators": [
+                    {"trv": "office_trv_1", "name": "TRV 1", "draught_min": 8},
+                    {"trv": "office_trv_2", "name": "TRV 2", "draught_min": 8},
+                    {"trv": "office_trv_3", "name": "TRV 3"},
+                    {"trv": "office_trv_4", "name": "TRV 4"},
+                ],
+            }
+        ]
+    }
+}
+
+# 5.3 °C and 4.7 m/s: draught factor 0.627, so a draught minimum of 8 gives 5 %
+WEATHER_ATTRIBUTES = {
+    "temperature": 5.3,
+    "temperature_unit": "°C",
+    "wind_speed": 16.92,
+    "wind_speed_unit": "km/h",
+}
+
+
+def position_entity(trv: str) -> str:
+    return f"number.{trv}_valve_position"
+
+
+def manual_entity(trv: str) -> str:
+    return f"switch.{trv}_manual_mode"
+
+
+class Calls:
+    """Service calls made to the TRVs."""
+
+    def __init__(self, hass: HomeAssistant) -> None:
+        self.events: list = []
+        hass.bus.async_listen(EVENT_CALL_SERVICE, self.events.append)
+
+    def _calls(self, domain: str, service: str) -> list[dict]:
+        return [
+            event.data["service_data"]
+            for event in self.events
+            if event.data["domain"] == domain and event.data["service"] == service
+        ]
+
+    def positions(self) -> dict[str, list[int]]:
+        written: dict[str, list[int]] = {}
+        for data in self._calls("number", "set_value"):
+            trv = data[ATTR_ENTITY_ID].removeprefix("number.").removesuffix(
+                "_valve_position"
+            )
+            written.setdefault(trv, []).append(data["value"])
+        return written
+
+    def manual(self, service: str) -> list[str]:
+        return [data[ATTR_ENTITY_ID] for data in self._calls("switch", service)]
+
+    def trv_setpoints(self) -> dict[str, float]:
+        return {
+            data[ATTR_ENTITY_ID]: data[ATTR_TEMPERATURE]
+            for data in self._calls(CLIMATE_DOMAIN, SERVICE_SET_TEMPERATURE)
+            if data[ATTR_ENTITY_ID] != ENTITY
+        }
+
+    def clear(self) -> None:
+        self.events.clear()
+
+
+async def setup(hass: HomeAssistant, *, room="22.5", manual="on", position="0",
+                weather=True) -> Calls:
+    hass.states.async_set(ROOM, room)
+    hass.states.async_set(ROOM_2, "21.0")
+    if weather:
+        hass.states.async_set(WEATHER, "cloudy", WEATHER_ATTRIBUTES)
+    for trv in TRVS:
+        hass.states.async_set(manual_entity(trv), manual)
+        hass.states.async_set(position_entity(trv), position)
+    # The TRVs' services: number and climate are real (their entities do not
+    # exist, so the calls do nothing), switch is mocked
+    assert await async_setup_component(hass, "number", {})
+    assert await async_setup_component(hass, CLIMATE_DOMAIN, {})
+    async_mock_service(hass, "switch", "turn_on")
+    async_mock_service(hass, "switch", "turn_off")
+    calls = Calls(hass)
+    assert await async_setup_component(hass, DOMAIN, CONFIG)
+    await hass.async_block_till_done()
+    return calls
+
+
+async def tick(hass: HomeAssistant, freezer, minutes: int = 1) -> None:
+    for _ in range(minutes):
+        freezer.tick(timedelta(minutes=1))
+        async_fire_time_changed(hass)
+        await hass.async_block_till_done()
+
+
+async def report(hass: HomeAssistant, trv: str, position: int) -> None:
+    hass.states.async_set(position_entity(trv), str(position))
+    await hass.async_block_till_done()
+
+
+async def test_writes_minimum_when_room_at_target(hass: HomeAssistant):
+    calls = await setup(hass, room="22.5")
+    assert calls.positions() == {
+        "office_trv_1": [5],
+        "office_trv_2": [5],
+        "office_trv_3": [0],
+        "office_trv_4": [0],
+    }
+    state = hass.states.get(ENTITY)
+    assert state.state == HVACMode.HEAT
+    assert state.attributes[ATTR_TEMPERATURE] == 22.5
+    assert state.attributes["current_temperature"] == 22.5
+    assert state.attributes["control_reason"] == "controlling"
+    assert state.attributes["draught_factor"] == 0.63
+    assert state.attributes["radiators"]["office_trv_1"]["minimum"] == 5.0
+
+
+async def test_turns_on_manual_mode(hass: HomeAssistant):
+    calls = await setup(hass, manual="off")
+    assert sorted(calls.manual("turn_on")) == sorted(manual_entity(t) for t in TRVS)
+    assert len(calls.positions()) == 4
+
+
+async def test_heats_when_cold(hass: HomeAssistant, freezer):
+    calls = await setup(hass, room="21.5")
+    # 1 °C below target: kp 20 gives 20 %
+    assert calls.positions()["office_trv_3"] == [20]
+    assert calls.positions()["office_trv_1"] == [20]
+    # The integral adds 20 % per hour: after 15 minutes 25 %
+    await tick(hass, freezer, 15)
+    assert calls.positions()["office_trv_3"] == [20, 25]
+    assert hass.states.get(ENTITY).attributes["integral"] == 5.0
+
+
+async def test_no_draught_minimum_without_weather_data_uses_configured(hass: HomeAssistant):
+    calls = await setup(hass, weather=False)
+    assert calls.positions()["office_trv_1"] == [8]
+
+
+async def test_override_by_hand(hass: HomeAssistant, freezer):
+    calls = await setup(hass, room="22.5")
+    await tick(hass, freezer, 3)
+    await report(hass, "office_trv_1", 30)
+    state = hass.states.get(ENTITY)
+    assert state.attributes["radiators"]["office_trv_1"]["override_until"] is not None
+    calls.clear()
+
+    # Colder: the others follow, the overridden one is left alone
+    hass.states.async_set(ROOM, "21.0")
+    await tick(hass, freezer, 10)
+    assert "office_trv_1" not in calls.positions()
+    assert calls.positions()["office_trv_2"]
+
+    # After 2 hours, the controller takes over again
+    await tick(hass, freezer, 120)
+    assert calls.positions()["office_trv_1"]
+
+
+async def test_turn_off_hands_trvs_back(hass: HomeAssistant):
+    calls = await setup(hass)
+    calls.clear()
+    await hass.services.async_call(
+        CLIMATE_DOMAIN,
+        SERVICE_SET_HVAC_MODE,
+        {ATTR_ENTITY_ID: ENTITY, "hvac_mode": HVACMode.OFF},
+        blocking=True,
+    )
+    await hass.async_block_till_done()
+    assert sorted(calls.manual("turn_off")) == sorted(manual_entity(t) for t in TRVS)
+    assert calls.trv_setpoints() == {f"climate.{t}": 22.5 for t in TRVS}
+    assert not calls.positions()
+    assert hass.states.get(ENTITY).attributes["control_reason"] == "off"
+
+    # On again: manual mode, and the positions are written again
+    calls.clear()
+    hass.states.async_set(manual_entity("office_trv_1"), "off")
+    await hass.services.async_call(
+        CLIMATE_DOMAIN,
+        SERVICE_SET_HVAC_MODE,
+        {ATTR_ENTITY_ID: ENTITY, "hvac_mode": HVACMode.HEAT},
+        blocking=True,
+    )
+    await hass.async_block_till_done()
+    assert manual_entity("office_trv_1") in calls.manual("turn_on")
+    assert len(calls.positions()) == 4
+
+
+async def test_room_sensor_fallback(hass: HomeAssistant, freezer):
+    calls = await setup(hass, room="22.5")
+    hass.states.async_set(ROOM, STATE_UNAVAILABLE)
+    await tick(hass, freezer, 1)
+    state = hass.states.get(ENTITY)
+    assert state.attributes["room_sensor"] == ROOM_2
+    assert state.attributes["current_temperature"] == 21.0
+
+    # Neither: wait 15 minutes, then hand the TRVs back
+    hass.states.async_set(ROOM_2, STATE_UNAVAILABLE)
+    await tick(hass, freezer, 14)
+    assert not calls.manual("turn_off")
+    assert (
+        hass.states.get(ENTITY).attributes["control_reason"]
+        == "room_sensor_unavailable_waiting"
+    )
+    await tick(hass, freezer, 2)
+    assert len(calls.manual("turn_off")) == 4
+    assert hass.states.get(ENTITY).attributes["control_reason"] == "room_sensor_unavailable"
+
+
+async def test_draught_minimum_number(hass: HomeAssistant):
+    calls = await setup(hass)
+    state = hass.states.get("number.office_heating_trv_1_draught_minimum")
+    assert float(state.state) == 8.0
+    calls.clear()
+
+    await hass.services.async_call(
+        "number",
+        "set_value",
+        {ATTR_ENTITY_ID: "number.office_heating_trv_3_draught_minimum", "value": 16},
+        blocking=True,
+    )
+    await hass.async_block_till_done()
+    # 16 · 0.627 = 10 %, from the minimum: written at once
+    assert calls.positions()["office_trv_3"] == [10]
+
+
+async def test_trv_comes_back(hass: HomeAssistant, freezer):
+    calls = await setup(hass)
+    await report(hass, "office_trv_1", 5)
+    calls.clear()
+    hass.states.async_set(position_entity("office_trv_1"), STATE_UNAVAILABLE)
+    hass.states.async_set(manual_entity("office_trv_1"), STATE_UNAVAILABLE)
+    await tick(hass, freezer, 30)
+    assert not calls.positions()
+
+    # Back after a battery change, in auto mode, recalibrating
+    hass.states.async_set(manual_entity("office_trv_1"), "off")
+    await report(hass, "office_trv_1", 97)
+    assert manual_entity("office_trv_1") in calls.manual("turn_on")
+    assert calls.positions()["office_trv_1"] == [5]
+    # Calibration reports are not an override
+    await tick(hass, freezer, 3)
+    await report(hass, "office_trv_1", 60)
+    assert hass.states.get(ENTITY).attributes["radiators"]["office_trv_1"][
+        "override_until"
+    ] is None
+
+
+async def test_restores_target_mode_and_integral(hass: HomeAssistant):
+    mock_restore_cache_with_extra_data(
+        hass,
+        [
+            (
+                State(ENTITY, HVACMode.HEAT, {ATTR_TEMPERATURE: 21.0}),
+                {"pi": {"integral": 12.0}, "trvs": {}},
+            )
+        ],
+    )
+    calls = await setup(hass, room="21.0")
+    state = hass.states.get(ENTITY)
+    assert state.attributes[ATTR_TEMPERATURE] == 21.0
+    assert state.attributes["integral"] == 12.0
+    assert calls.positions()["office_trv_3"] == [12]
+
+
+async def test_restores_off(hass: HomeAssistant):
+    mock_restore_cache(hass, [State(ENTITY, HVACMode.OFF, {ATTR_TEMPERATURE: 22.0})])
+    calls = await setup(hass)
+    assert hass.states.get(ENTITY).state == HVACMode.OFF
+    assert not calls.positions()
+    assert len(calls.manual("turn_off")) == 4
+
+
+async def test_restores_draught_minimum(hass: HomeAssistant):
+    mock_restore_cache_with_extra_data(
+        hass,
+        [
+            (
+                State("number.office_heating_trv_3_draught_minimum", "16.0"),
+                {
+                    "native_max_value": 100,
+                    "native_min_value": 0,
+                    "native_step": 1,
+                    "native_unit_of_measurement": "%",
+                    "native_value": 16.0,
+                },
+            )
+        ],
+    )
+    calls = await setup(hass)
+    assert calls.positions()["office_trv_3"] == [10]

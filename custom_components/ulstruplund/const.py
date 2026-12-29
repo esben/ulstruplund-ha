@@ -67,3 +67,32 @@ CONF_CAMERA = "camera"
 CONF_SCAN_INTERVAL = "scan_interval"
 DEFAULT_BOILER_NAME = "Boiler"
 DEFAULT_BOILER_SCAN_INTERVAL = timedelta(minutes=1)
+
+CONF_ROOM_HEATING = "room_heating"
+CONF_TARGET = "target"
+CONF_WEATHER = "weather"
+CONF_RADIATORS = "radiators"
+CONF_TRV = "trv"
+CONF_DRAUGHT_MIN = "draught_min"
+CONF_KP = "kp"
+CONF_INTEGRAL_TIME = "integral_time"
+CONF_POSITION_DEADBAND = "position_deadband"
+CONF_MIN_WRITE_INTERVAL = "min_write_interval"
+CONF_OVERRIDE_DURATION = "override_duration"
+CONF_DRAUGHT_OFF_TEMP = "draught_off_temp"
+CONF_DRAUGHT_REF_TEMP = "draught_ref_temp"
+CONF_DRAUGHT_REF_WIND = "draught_ref_wind"
+CONF_DRAUGHT_CAP = "draught_cap"
+
+DEFAULT_TARGET = 21.0
+DEFAULT_ROOM_MIN_TEMP = 15.0
+DEFAULT_ROOM_MAX_TEMP = 28.0
+DEFAULT_KP = 20.0
+DEFAULT_INTEGRAL_TIME = timedelta(hours=1)
+DEFAULT_POSITION_DEADBAND = 5
+DEFAULT_MIN_WRITE_INTERVAL = timedelta(minutes=5)
+DEFAULT_OVERRIDE_DURATION = timedelta(hours=2)
+DEFAULT_DRAUGHT_OFF_TEMP = 15.0
+DEFAULT_DRAUGHT_REF_TEMP = 0.0
+DEFAULT_DRAUGHT_REF_WIND = 5.0
+DEFAULT_DRAUGHT_CAP = 30.0

@@ -61,6 +61,7 @@ from .const import (
     INFLOW_ADVICE_DUTY,
 )
 from .floor_control import Decision, Forecast, ValveCommand, decide
+from .room_heating import RoomHeating
 from .floor_model import (
     STEP,
     FloorModel,
@@ -98,10 +99,14 @@ async def async_setup_platform(
     async_add_entities: AddEntitiesCallback,
     discovery_info: DiscoveryInfoType | None = None,
 ) -> None:
-    """Set up floor thermostats from the integration's YAML config."""
+    """Set up floor thermostats and room heating from the integration's YAML config."""
     if discovery_info is None:
         return
-    async_add_entities(FloorThermostat(conf) for conf in discovery_info)
+    entities: list[ClimateEntity] = [
+        FloorThermostat(conf) for conf in discovery_info["floor_heating"]
+    ]
+    entities.extend(RoomHeating(room) for room in discovery_info["rooms"])
+    async_add_entities(entities)
 
 
 class FloorThermostat(ClimateEntity, RestoreEntity):

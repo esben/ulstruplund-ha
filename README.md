@@ -164,6 +164,98 @@ automation:
             {{ trigger.to_state.attributes.suggested_inflow_temperature }} °C.
 ```
 
+## Room heating
+
+Keeps a room at a target temperature with radiators that have Shelly BLU TRVs
+(via ZHA), measured by a room sensor instead of the TRVs' built-in sensors.
+The TRVs are put in manual mode, and their valve positions are set from a PI
+controller on the room temperature. Each radiator can be kept open at a
+minimum against cold air dropping down from the window, depending on the
+outdoor temperature and wind. See [docs/room-heating.md](docs/room-heating.md)
+for the design, including the planned control of the floor heating setpoint.
+
+```yaml
+ulstruplund:
+  room_heating:
+    - id: office
+      name: Office heating
+      room_temp:                    # the first available one is used
+        - sensor.office_rtd_room_temperature
+        - sensor.shelly_blu_h_t_display_zb_temperature
+      target: 22.5
+      weather: weather.forecast_home
+      radiators:
+        - trv: office_trv_1
+          name: TRV 1
+          draught_min: 8
+        - trv: office_trv_2
+          name: TRV 2
+          draught_min: 8
+        - trv: office_trv_3
+          name: TRV 3
+        - trv: office_trv_4
+          name: TRV 4
+```
+
+| Option | Default | |
+|---|---|---|
+| `id` | required | Stable identifier, used for the unique_ids |
+| `name` | `id` | Name of the climate entity, and the start of the number entities' names |
+| `room_temp` | required | One or more room temperature sensors; the first available one is used |
+| `target` | 21.0 | Initial room target (the restored value wins after the first start) |
+| `min_temp` / `max_temp` | 15.0 / 28.0 | Target range in the UI |
+| `weather` | none | Weather entity for the outdoor temperature and wind speed; without it, the draught minimum is always `draught_min` |
+| `radiators` | required | The radiators, see below |
+| `kp` | 20 | Gain: valve opening per °C below the target, % |
+| `integral_time` | 01:00:00 | Integral time: below the target by 1 °C, the opening grows by `kp` per this time |
+| `position_deadband` | 5 | Only write a new position when it differs this much, % |
+| `min_write_interval` | 00:05:00 | Minimum time between position writes to one TRV |
+| `override_duration` | 02:00:00 | How long a position set with the knob or in the UI is kept |
+| `draught_off_temp` | 15.0 | No draught minimum at or above this outdoor temperature, °C |
+| `draught_ref_temp` | 0.0 | `draught_min` applies at this outdoor temperature, °C ... |
+| `draught_ref_wind` | 5.0 | ... and this wind speed, m/s |
+| `draught_cap` | 30 | Highest draught minimum, % |
+
+Radiators:
+
+| Option | Default | |
+|---|---|---|
+| `trv` | required | The TRV's object id: its entities are `switch.<trv>_manual_mode`, `number.<trv>_valve_position` and `climate.<trv>` |
+| `name` | `trv` | Name used for its draught minimum entity |
+| `draught_min` | 0 | Initial draught minimum at the reference conditions, % |
+
+Every minute, the controller computes a heat demand from 0 to 100 % from how
+far the room is below the target, and how long it has been. Each TRV is set to
+this demand, but not below its draught minimum. To save the TRVs' batteries, a
+new position is only written when it differs at least `position_deadband` from
+the last one, and at most every `min_write_interval`, except when going to or
+from the minimum.
+
+The draught minimum grows as it gets colder than `draught_off_temp` and with
+the wind speed (both averaged over the last hour): `draught_min` applies at
+0 °C and 5 m/s, twice that at −15 °C, or at 0 °C and 15 m/s, and none at
+15 °C. It is set per radiator with `number.<name>_<radiator>_draught_minimum`
+(e.g. `number.office_heating_trv_1_draught_minimum`); the value set in the UI
+is kept across restarts. Without weather data for 3 hours, `draught_min` is
+used as it is.
+
+A valve position set with the TRV's knob, or with its valve position entity in
+the UI, is kept for `override_duration`; turning the knob again restarts it.
+The `radiators` attribute shows each radiator's minimum, position and override.
+The `demand`, `draught_factor` and `control_reason` attributes show what the
+controller is doing.
+
+Turning the room heating off hands the TRVs back to their own control: manual
+mode off, with the room target as their setpoint. The same happens when no room
+sensor has been available for 15 minutes; control resumes when one is back. A
+TRV that was unavailable, or that is found out of manual mode, is put back in
+manual mode and its position written again. Positions it reports in the first
+10 minutes after coming back are not taken as an override, as it recalibrates
+after a battery change.
+
+Turn the knob slowly: turning it quickly back and forth opens the TRV's own
+menu, which can take it off the Zigbee network.
+
 ## Lights
 
 Each configured light gets a controller that turns it on/off in response to
@@ -314,10 +406,10 @@ uv sync
 uv run pytest
 ```
 
-`floor_control.py`, `floor_model.py`, `light_control.py`, `styrbar.py`,
-`display_reader.py` and `twin_heat.py` contain the logic with no Home
-Assistant imports. `climate.py`, `lights.py`, `boiler_display.py`,
-`sensor.py` and `binary_sensor.py` wire it to entity states, events and
-services. Tests in
-`tests/test_climate.py` and `tests/test_lights.py` run against a real Home
-Assistant core via `pytest-homeassistant-custom-component`.
+`floor_control.py`, `floor_model.py`, `room_control.py`, `light_control.py`,
+`styrbar.py`, `display_reader.py` and `twin_heat.py` contain the logic with no
+Home Assistant imports. `climate.py`, `room_heating.py`, `number.py`,
+`lights.py`, `boiler_display.py`, `sensor.py` and `binary_sensor.py` wire it
+to entity states, events and services. Tests in `tests/test_climate.py`,
+`tests/test_room_heating.py` and `tests/test_lights.py` run against a real
+Home Assistant core via `pytest-homeassistant-custom-component`.

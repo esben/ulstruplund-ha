@@ -24,6 +24,11 @@ from .const import (
     CONF_CONTROL,
     CONF_COOLING_COEFFICIENT,
     CONF_DEAD_TIME,
+    CONF_DRAUGHT_CAP,
+    CONF_DRAUGHT_MIN,
+    CONF_DRAUGHT_OFF_TEMP,
+    CONF_DRAUGHT_REF_TEMP,
+    CONF_DRAUGHT_REF_WIND,
     CONF_FLOOR_HEATING,
     CONF_FLOOR_TEMP,
     CONF_GROUPS,
@@ -31,6 +36,8 @@ from .const import (
     CONF_HOT_TOLERANCE,
     CONF_IEEE,
     CONF_INFLOW_TEMP,
+    CONF_INTEGRAL_TIME,
+    CONF_KP,
     CONF_LAG,
     CONF_LIGHT,
     CONF_LIGHTS,
@@ -38,42 +45,63 @@ from .const import (
     CONF_MAX_TEMP,
     CONF_MIN_SWITCH_INTERVAL,
     CONF_MIN_TEMP,
+    CONF_MIN_WRITE_INTERVAL,
     CONF_MOTION_BRIGHTNESS,
     CONF_MOTION_SENSORS,
     CONF_MOTION_TIMEOUT,
     CONF_ON_BRIGHTNESS,
     CONF_ONLY_WHEN_DARK,
     CONF_OUTFLOW_TEMP,
+    CONF_OVERRIDE_DURATION,
+    CONF_POSITION_DEADBAND,
+    CONF_RADIATORS,
     CONF_REMOTES,
     CONF_REVERSE_FLOW_MARGIN,
+    CONF_ROOM_HEATING,
     CONF_ROOM_TEMP,
     CONF_SCAN_INTERVAL,
     CONF_SENSOR,
     CONF_SETPOINT,
     CONF_SUNRISE_OFFSET,
     CONF_SUNSET_OFFSET,
+    CONF_TARGET,
+    CONF_TRV,
     CONF_VALVE,
+    CONF_WEATHER,
     CONTROL_HYSTERESIS,
     CONTROL_PREDICTIVE,
     DEFAULT_BOILER_NAME,
     DEFAULT_BOILER_SCAN_INTERVAL,
     DEFAULT_COLD_TOLERANCE,
+    DEFAULT_DRAUGHT_CAP,
+    DEFAULT_DRAUGHT_OFF_TEMP,
+    DEFAULT_DRAUGHT_REF_TEMP,
+    DEFAULT_DRAUGHT_REF_WIND,
     DEFAULT_HOT_TOLERANCE,
+    DEFAULT_INTEGRAL_TIME,
+    DEFAULT_KP,
     DEFAULT_MANUAL_TIMEOUT,
     DEFAULT_MAX_TEMP,
     DEFAULT_MIN_SWITCH_INTERVAL,
     DEFAULT_MIN_TEMP,
+    DEFAULT_MIN_WRITE_INTERVAL,
     DEFAULT_MOTION_BRIGHTNESS,
     DEFAULT_MOTION_TIMEOUT,
     DEFAULT_ON_BRIGHTNESS,
+    DEFAULT_OVERRIDE_DURATION,
+    DEFAULT_POSITION_DEADBAND,
     DEFAULT_REVERSE_FLOW_MARGIN,
+    DEFAULT_ROOM_MAX_TEMP,
+    DEFAULT_ROOM_MIN_TEMP,
     DEFAULT_SETPOINT,
     DEFAULT_SUNRISE_OFFSET,
     DEFAULT_SUNSET_OFFSET,
+    DEFAULT_TARGET,
     DOMAIN,
     REMOTE_TYPE_STYRBAR,
 )
 from .lights import LightControl, MotionSensor, StyrbarRemote
+from .room_heating import RoomSettings
 
 COEFFICIENT = vol.All(vol.Coerce(float), vol.Range(min=0, min_included=False))
 
@@ -126,6 +154,68 @@ FLOOR_HEATING_SCHEMA = vol.Schema(
             CONF_MIN_SWITCH_INTERVAL, default=DEFAULT_MIN_SWITCH_INTERVAL
         ): cv.time_period,
         vol.Optional(CONF_ADAPTIVE, default=True): cv.boolean,
+    }
+)
+
+PERCENT = vol.All(vol.Coerce(float), vol.Range(min=0, max=100))
+
+RADIATOR_SCHEMA = vol.Schema(
+    {
+        vol.Required(CONF_TRV): cv.slug,
+        vol.Optional(CONF_NAME): cv.string,
+        vol.Optional(CONF_DRAUGHT_MIN, default=0): PERCENT,
+    }
+)
+
+
+def _validate_room_heating(conf: ConfigType) -> ConfigType:
+    if conf[CONF_DRAUGHT_REF_TEMP] >= conf[CONF_DRAUGHT_OFF_TEMP]:
+        raise vol.Invalid(
+            f"{CONF_DRAUGHT_REF_TEMP} must be below {CONF_DRAUGHT_OFF_TEMP}"
+        )
+    trvs = [radiator[CONF_TRV] for radiator in conf[CONF_RADIATORS]]
+    if len(set(trvs)) != len(trvs):
+        raise vol.Invalid(f"a TRV is listed more than once in {CONF_RADIATORS}")
+    return conf
+
+
+ROOM_HEATING_SCHEMA = vol.Schema(
+    {
+        vol.Required(CONF_ID): cv.slug,
+        vol.Optional(CONF_NAME): cv.string,
+        vol.Required(CONF_ROOM_TEMP): vol.All(
+            cv.ensure_list, vol.Length(min=1), [cv.entity_domain("sensor")]
+        ),
+        vol.Optional(CONF_TARGET, default=DEFAULT_TARGET): vol.Coerce(float),
+        vol.Optional(CONF_MIN_TEMP, default=DEFAULT_ROOM_MIN_TEMP): vol.Coerce(float),
+        vol.Optional(CONF_MAX_TEMP, default=DEFAULT_ROOM_MAX_TEMP): vol.Coerce(float),
+        vol.Optional(CONF_WEATHER): cv.entity_domain("weather"),
+        vol.Required(CONF_RADIATORS): vol.All(
+            cv.ensure_list, vol.Length(min=1), [RADIATOR_SCHEMA]
+        ),
+        vol.Optional(CONF_KP, default=DEFAULT_KP): COEFFICIENT,
+        vol.Optional(
+            CONF_INTEGRAL_TIME, default=DEFAULT_INTEGRAL_TIME
+        ): cv.positive_time_period,
+        vol.Optional(
+            CONF_POSITION_DEADBAND, default=DEFAULT_POSITION_DEADBAND
+        ): vol.All(vol.Coerce(int), vol.Range(min=1, max=50)),
+        vol.Optional(
+            CONF_MIN_WRITE_INTERVAL, default=DEFAULT_MIN_WRITE_INTERVAL
+        ): cv.time_period,
+        vol.Optional(
+            CONF_OVERRIDE_DURATION, default=DEFAULT_OVERRIDE_DURATION
+        ): cv.positive_time_period,
+        vol.Optional(
+            CONF_DRAUGHT_OFF_TEMP, default=DEFAULT_DRAUGHT_OFF_TEMP
+        ): vol.Coerce(float),
+        vol.Optional(
+            CONF_DRAUGHT_REF_TEMP, default=DEFAULT_DRAUGHT_REF_TEMP
+        ): vol.Coerce(float),
+        vol.Optional(
+            CONF_DRAUGHT_REF_WIND, default=DEFAULT_DRAUGHT_REF_WIND
+        ): COEFFICIENT,
+        vol.Optional(CONF_DRAUGHT_CAP, default=DEFAULT_DRAUGHT_CAP): PERCENT,
     }
 )
 
@@ -209,6 +299,10 @@ CONFIG_SCHEMA = vol.Schema(
                         cv.ensure_list,
                         [vol.All(FLOOR_HEATING_SCHEMA, _validate_predictive)],
                     ),
+                    vol.Optional(CONF_ROOM_HEATING, default=[]): vol.All(
+                        cv.ensure_list,
+                        [vol.All(ROOM_HEATING_SCHEMA, _validate_room_heating)],
+                    ),
                     vol.Optional(CONF_LIGHTS, default=[]): vol.All(
                         cv.ensure_list, [LIGHT_SCHEMA]
                     ),
@@ -239,11 +333,20 @@ def _stop(unsubscribe: CALLBACK_TYPE):
 async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
     """Set up the integration from YAML."""
     conf = config[DOMAIN]
-    if conf[CONF_FLOOR_HEATING]:
+    rooms = [RoomSettings(room) for room in conf[CONF_ROOM_HEATING]]
+    if conf[CONF_FLOOR_HEATING] or rooms:
         hass.async_create_task(
             async_load_platform(
-                hass, Platform.CLIMATE, DOMAIN, conf[CONF_FLOOR_HEATING], config
+                hass,
+                Platform.CLIMATE,
+                DOMAIN,
+                {"floor_heating": conf[CONF_FLOOR_HEATING], "rooms": rooms},
+                config,
             )
+        )
+    if rooms:
+        hass.async_create_task(
+            async_load_platform(hass, Platform.NUMBER, DOMAIN, {"rooms": rooms}, config)
         )
 
     lights = {
