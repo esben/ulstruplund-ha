@@ -92,6 +92,8 @@ ROOM_SENSOR_GRACE = timedelta(minutes=15)
 WEATHER_WINDOW = timedelta(hours=1)
 # Without weather data, the last draught factor is used for this long
 WEATHER_GRACE = timedelta(hours=3)
+# How long to wait before asking a TRV again to go into manual mode
+MANUAL_RETRY = timedelta(minutes=5)
 # How long to wait for the number entities to restore the draught minimums
 SETTINGS_TIMEOUT = 60
 
@@ -184,6 +186,8 @@ class RoomHeating(ClimateEntity, RestoreEntity):
         # Whether a TRV has been handed back to its own control (auto mode)
         self._released = {radiator.trv: False for radiator in settings.radiators}
         self._available = {radiator.trv: False for radiator in settings.radiators}
+        # When a TRV was last asked to go into manual mode, until it is in it
+        self._manual_requested: dict[str, datetime] = {}
         self._outdoor_temp: History[float | None] = History()
         self._wind_speed: History[float | None] = History()
         self._factor = 1.0
@@ -452,14 +456,25 @@ class RoomHeating(ClimateEntity, RestoreEntity):
         tracker = self._trackers[radiator.trv]
         if self._position(radiator) is None:
             return
-        manual = self._state(radiator.manual_mode_entity)
-        if self._released[radiator.trv] or manual == STATE_OFF:
+        if self._released[radiator.trv]:
             self._released[radiator.trv] = False
             tracker.came_back(now)
-            if manual != STATE_ON:
+        manual = self._state(radiator.manual_mode_entity)
+        if manual != STATE_ON:
+            # The position is only written once the TRV is in manual mode. A
+            # sleeping TRV can take a while to take a command, so it is not
+            # repeated at every step.
+            requested = self._manual_requested.get(radiator.trv)
+            if manual == STATE_OFF and (
+                requested is None or now - requested >= MANUAL_RETRY
+            ):
+                self._manual_requested[radiator.trv] = now
+                tracker.came_back(now)
                 await self._async_call(
                     "switch", SERVICE_TURN_ON, radiator.manual_mode_entity
                 )
+            return
+        self._manual_requested.pop(radiator.trv, None)
         minimum = self._minimum(radiator)
         target = round(max(self._pi.demand, minimum))
         position = tracker.next_write(
@@ -476,6 +491,7 @@ class RoomHeating(ClimateEntity, RestoreEntity):
         if self._released[radiator.trv] or self._position(radiator) is None:
             return
         self._released[radiator.trv] = True
+        self._manual_requested.pop(radiator.trv, None)
         _LOGGER.info("%s: handing %s back to auto mode", self.entity_id, radiator.trv)
         await self._async_call("switch", SERVICE_TURN_OFF, radiator.manual_mode_entity)
         await self._async_call(

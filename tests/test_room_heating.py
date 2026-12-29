@@ -155,10 +155,25 @@ async def test_writes_minimum_when_room_at_target(hass: HomeAssistant):
     assert state.attributes["radiators"]["office_trv_1"]["minimum"] == 5.0
 
 
-async def test_turns_on_manual_mode(hass: HomeAssistant):
+async def test_turns_on_manual_mode(hass: HomeAssistant, freezer):
     calls = await setup(hass, manual="off")
     assert sorted(calls.manual("turn_on")) == sorted(manual_entity(t) for t in TRVS)
-    assert len(calls.positions()) == 4
+    # Positions are only written in manual mode
+    assert not calls.positions()
+
+    # A sleeping TRV takes a while: it is not asked again at every step
+    hass.states.async_set(manual_entity("office_trv_3"), "on")
+    await hass.async_block_till_done()
+    assert calls.positions() == {"office_trv_3": [0]}
+    await tick(hass, freezer, 4)
+    assert len(calls.manual("turn_on")) == 4
+    # After 5 minutes, the ones still not in manual mode are asked again
+    await tick(hass, freezer, 1)
+    assert sorted(calls.manual("turn_on")[4:]) == [
+        manual_entity("office_trv_1"),
+        manual_entity("office_trv_2"),
+        manual_entity("office_trv_4"),
+    ]
 
 
 async def test_heats_when_cold(hass: HomeAssistant, freezer):
@@ -221,8 +236,11 @@ async def test_turn_off_hands_trvs_back(hass: HomeAssistant):
         blocking=True,
     )
     await hass.async_block_till_done()
-    assert manual_entity("office_trv_1") in calls.manual("turn_on")
-    assert len(calls.positions()) == 4
+    assert calls.manual("turn_on") == [manual_entity("office_trv_1")]
+    assert sorted(calls.positions()) == ["office_trv_2", "office_trv_3", "office_trv_4"]
+    hass.states.async_set(manual_entity("office_trv_1"), "on")
+    await hass.async_block_till_done()
+    assert calls.positions()["office_trv_1"] == [5]
 
 
 async def test_room_sensor_fallback(hass: HomeAssistant, freezer):
@@ -276,6 +294,9 @@ async def test_trv_comes_back(hass: HomeAssistant, freezer):
     hass.states.async_set(manual_entity("office_trv_1"), "off")
     await report(hass, "office_trv_1", 97)
     assert manual_entity("office_trv_1") in calls.manual("turn_on")
+    assert not calls.positions()
+    hass.states.async_set(manual_entity("office_trv_1"), "on")
+    await hass.async_block_till_done()
     assert calls.positions()["office_trv_1"] == [5]
     # Calibration reports are not an override
     await tick(hass, freezer, 3)
