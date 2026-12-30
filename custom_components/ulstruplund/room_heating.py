@@ -66,6 +66,7 @@ from .const import (
     CONF_KP,
     CONF_LOWER_MARGIN,
     CONF_MAX,
+    CONF_MAX_POSITION,
     CONF_MAX_TEMP,
     CONF_MIN_TEMP,
     CONF_MIN_WRITE_INTERVAL,
@@ -197,7 +198,10 @@ class RoomHeating(ClimateEntity, RestoreEntity):
         self._attr_max_temp = conf[CONF_MAX_TEMP]
         self._attr_target_temperature = conf[CONF_TARGET]
         self._attr_hvac_mode = HVACMode.HEAT
-        self._pi = PiController(conf[CONF_KP], conf[CONF_INTEGRAL_TIME])
+        self._max_position: int = conf[CONF_MAX_POSITION]
+        self._pi = PiController(
+            conf[CONF_KP], conf[CONF_INTEGRAL_TIME], self._max_position
+        )
         self._draught = DraughtSettings(
             off_temp=conf[CONF_DRAUGHT_OFF_TEMP],
             ref_temp=conf[CONF_DRAUGHT_REF_TEMP],
@@ -489,7 +493,10 @@ class RoomHeating(ClimateEntity, RestoreEntity):
             self._factor = 1.0
 
     def _minimum(self, radiator: RadiatorSettings) -> float:
-        return draught_minimum(radiator.draught_min, self._factor, self._draught)
+        return min(
+            draught_minimum(radiator.draught_min, self._factor, self._draught),
+            self._max_position,
+        )
 
     async def _async_control(self, now: datetime, tick: bool = False) -> None:
         if not self._started:

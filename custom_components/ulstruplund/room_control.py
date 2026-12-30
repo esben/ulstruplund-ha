@@ -60,16 +60,19 @@ def draught_minimum(draught_min: float, factor: float, settings: DraughtSettings
 
 
 class PiController:
-    """PI controller giving a heat demand of 0-100 % from the room temperature.
+    """PI controller giving a heat demand of 0-maximum % from the room temperature.
 
-    The integral is not increased while the demand is at 100 %, and not
+    The integral is not increased while the demand is at the maximum, and not
     decreased while it is at 0 %, so the loop does not keep owing heat or cold
     after it has been saturated.
     """
 
-    def __init__(self, kp: float, integral_time: timedelta) -> None:
+    def __init__(
+        self, kp: float, integral_time: timedelta, maximum: float = 100.0
+    ) -> None:
         self.kp = kp
         self.integral_time = integral_time
+        self.maximum = maximum
         self.integral = 0.0
         self.demand = 0.0
 
@@ -79,9 +82,9 @@ class PiController:
         proportional = self.kp * error
         integral = self.integral + self.kp * error * (dt / self.integral_time)
         output = proportional + integral
-        if not ((output > 100 and error > 0) or (output < 0 and error < 0)):
-            self.integral = min(max(integral, 0.0), 100.0)
-        self.demand = min(max(proportional + self.integral, 0.0), 100.0)
+        if not ((output > self.maximum and error > 0) or (output < 0 and error < 0)):
+            self.integral = min(max(integral, 0.0), self.maximum)
+        self.demand = min(max(proportional + self.integral, 0.0), self.maximum)
         return self.demand
 
     def as_dict(self) -> dict:
@@ -89,7 +92,7 @@ class PiController:
 
     def restore(self, data: dict) -> None:
         if (integral := data.get("integral")) is not None:
-            self.integral = min(max(float(integral), 0.0), 100.0)
+            self.integral = min(max(float(integral), 0.0), self.maximum)
 
 
 @dataclass

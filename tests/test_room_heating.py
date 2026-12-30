@@ -106,7 +106,7 @@ class Calls:
 
 
 async def setup(hass: HomeAssistant, *, room="22.5", manual="on", position="0",
-                weather=True) -> Calls:
+                weather=True, config=None) -> Calls:
     hass.states.async_set(ROOM, room)
     hass.states.async_set(ROOM_2, "21.0")
     if weather:
@@ -121,9 +121,13 @@ async def setup(hass: HomeAssistant, *, room="22.5", manual="on", position="0",
     async_mock_service(hass, "switch", "turn_on")
     async_mock_service(hass, "switch", "turn_off")
     calls = Calls(hass)
-    assert await async_setup_component(hass, DOMAIN, CONFIG)
+    assert await async_setup_component(hass, DOMAIN, config or CONFIG)
     await hass.async_block_till_done()
     return calls
+
+
+def room_config(**options) -> dict:
+    return {DOMAIN: {"room_heating": [{**CONFIG[DOMAIN]["room_heating"][0], **options}]}}
 
 
 async def tick(hass: HomeAssistant, freezer, minutes: int = 1) -> None:
@@ -181,10 +185,34 @@ async def test_heats_when_cold(hass: HomeAssistant, freezer):
     # 1 °C below target: kp 20 gives 20 %
     assert calls.positions()["office_trv_3"] == [20]
     assert calls.positions()["office_trv_1"] == [20]
-    # The integral adds 20 % per hour: after 15 minutes 25 %
+    # The integral adds 20 % per hour: after 15 minutes 25 %, followed in
+    # steps of at least 2 %, at most every 5 minutes
     await tick(hass, freezer, 15)
-    assert calls.positions()["office_trv_3"] == [20, 25]
+    assert calls.positions()["office_trv_3"] == [20, 22, 24]
     assert hass.states.get(ENTITY).attributes["integral"] == 5.0
+
+
+async def test_max_position(hass: HomeAssistant, freezer):
+    calls = await setup(hass, room="20.5", config=room_config(max_position=20))
+    # 2 °C below target would be 40 %: capped at 20
+    assert calls.positions()["office_trv_3"] == [20]
+    await tick(hass, freezer, 30)
+    assert calls.positions()["office_trv_3"] == [20]
+    assert hass.states.get(ENTITY).attributes["integral"] <= 20
+    # Small steps below the cap: 2 % deadband by default
+    hass.states.async_set(ROOM, "21.6")
+    await tick(hass, freezer, 5)
+    assert calls.positions()["office_trv_3"][-1] < 20
+
+
+async def test_config_rejects_floor_raise_above_max_position(hass: HomeAssistant):
+    config = room_config(max_position=10)
+    config[DOMAIN]["room_heating"][0]["floor"] = {
+        "thermostats": ["climate.office_floor_loop_1"],
+        "comfort_min": 32,
+        "max": 33,
+    }
+    assert not await async_setup_component(hass, DOMAIN, config)
 
 
 async def test_no_draught_minimum_without_weather_data_uses_configured(hass: HomeAssistant):

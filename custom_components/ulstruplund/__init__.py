@@ -47,6 +47,7 @@ from .const import (
     CONF_LOWER_MARGIN,
     CONF_MANUAL_TIMEOUT,
     CONF_MAX,
+    CONF_MAX_POSITION,
     CONF_MAX_TEMP,
     CONF_MIN_SWITCH_INTERVAL,
     CONF_MIN_TEMP,
@@ -91,6 +92,7 @@ from .const import (
     DEFAULT_INTEGRAL_TIME,
     DEFAULT_KP,
     DEFAULT_LOWER_MARGIN,
+    DEFAULT_MAX_POSITION,
     DEFAULT_MANUAL_TIMEOUT,
     DEFAULT_MAX_TEMP,
     DEFAULT_MIN_SWITCH_INTERVAL,
@@ -209,6 +211,12 @@ FLOOR_SCHEMA = vol.All(
 
 
 def _validate_room_heating(conf: ConfigType) -> ConfigType:
+    if (floor := conf.get(CONF_FLOOR)) is not None and floor[
+        CONF_RAISE_ABOVE
+    ] >= conf[CONF_MAX_POSITION]:
+        raise vol.Invalid(
+            f"{CONF_FLOOR} {CONF_RAISE_ABOVE} must be below {CONF_MAX_POSITION}"
+        )
     if conf[CONF_DRAUGHT_REF_TEMP] >= conf[CONF_DRAUGHT_OFF_TEMP]:
         raise vol.Invalid(
             f"{CONF_DRAUGHT_REF_TEMP} must be below {CONF_DRAUGHT_OFF_TEMP}"
@@ -241,6 +249,9 @@ ROOM_HEATING_SCHEMA = vol.Schema(
         vol.Optional(
             CONF_POSITION_DEADBAND, default=DEFAULT_POSITION_DEADBAND
         ): vol.All(vol.Coerce(int), vol.Range(min=1, max=50)),
+        vol.Optional(CONF_MAX_POSITION, default=DEFAULT_MAX_POSITION): vol.All(
+            vol.Coerce(int), vol.Range(min=1, max=100)
+        ),
         vol.Optional(
             CONF_MIN_WRITE_INTERVAL, default=DEFAULT_MIN_WRITE_INTERVAL
         ): cv.time_period,

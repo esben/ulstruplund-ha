@@ -211,3 +211,15 @@ def test_floor_kept_in_between():
     assert decide_floor(excess=10.0, room=23.0) == (32.4, FloorReason.KEEP)
     # At their minimum, room only slightly warm
     assert decide_floor(excess=0.0, room=22.7) == (32.4, FloorReason.KEEP)
+
+
+def test_pi_maximum():
+    pi = PiController(kp=20, integral_time=timedelta(hours=1), maximum=20)
+    # Far below target: capped at the maximum, and the integral does not wind
+    # up above it
+    for _ in range(120):
+        pi.update(3.0, timedelta(minutes=1))
+    assert pi.demand == 20
+    assert pi.integral <= 20
+    # Back above target: the demand comes down at once
+    assert pi.update(-0.5, timedelta(minutes=1)) < 20

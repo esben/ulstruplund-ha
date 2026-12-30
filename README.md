@@ -217,7 +217,8 @@ ulstruplund:
 | `radiators` | required | The radiators, see below |
 | `kp` | 20 | Gain: valve opening per °C below the target, % |
 | `integral_time` | 01:00:00 | Integral time: below the target by 1 °C, the opening grows by `kp` per this time |
-| `position_deadband` | 5 | Only write a new position when it differs this much, % |
+| `position_deadband` | 2 | Only write a new position when it differs this much, % |
+| `max_position` | 100 | Highest valve opening the controller sets, also for the draught minimum, % (a position set by hand may be higher) |
 | `min_write_interval` | 00:05:00 | Minimum time between position writes to one TRV |
 | `override_duration` | 02:00:00 | How long a position set with the knob or in the UI is kept |
 | `draught_off_temp` | 15.0 | No draught minimum at or above this outdoor temperature, °C |
@@ -242,7 +243,7 @@ Floor:
 | `max` | required | Highest floor setpoint, °C |
 | `step` | 0.2 | Floor setpoint change per step, °C |
 | `interval` | 02:00:00 | Time between floor decisions, each from the averages since the last one |
-| `raise_above` | 15 | Raise the floor when the radiators are open this much above their minimum on average, % |
+| `raise_above` | 15 | Raise the floor when the radiators are open this much above their minimum on average, %; must be below `max_position` |
 | `lower_margin` | 0.3 | Lower the floor when the room is this much above the target on average, and the radiators are at their minimum, °C |
 
 Every minute, the controller computes a heat demand from 0 to 100 % from how
