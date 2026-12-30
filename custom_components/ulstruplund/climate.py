@@ -120,7 +120,7 @@ class FloorThermostat(ClimateEntity, RestoreEntity):
         | ClimateEntityFeature.TURN_OFF
     )
     _attr_temperature_unit = UnitOfTemperature.CELSIUS
-    _attr_target_temperature_step = 0.5
+    _attr_target_temperature_step = 0.1
 
     def __init__(self, conf: ConfigType) -> None:
         self._attr_unique_id = f"{DOMAIN}_floor_{conf[CONF_ID]}"
