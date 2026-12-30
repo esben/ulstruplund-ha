@@ -265,7 +265,7 @@ A valve position set with the TRV's knob, or with its valve position entity in
 the UI, is kept for `override_duration`; turning the knob again restarts it.
 The `radiators` attribute shows each radiator's minimum, position and override.
 The `demand`, `draught_factor` and `control_reason` attributes show what the
-controller is doing.
+controller is doing; `max_position` shows the configured cap.
 
 With `floor`, the floor setpoint is moved so the radiators can go back to
 their minimum: every `interval`, if the radiators have been open more than
@@ -279,7 +279,9 @@ setpoint follows a raised comfort minimum at once. The floor thermostats keep
 their own control and safety logic; only their setpoint is changed. While the
 room heating is on, it owns their setpoint: one changed by hand is set back
 within a minute. The `floor_setpoint`, `floor_reason`, `floor_excess` and
-`floor_next_decision` attributes show what the floor loop is doing.
+`floor_next_decision` attributes show what the floor loop is doing;
+`floor_max` and `floor_raise_above` show the configured `max` and
+`raise_above`.
 
 Turning the room heating off hands the TRVs back to their own control: manual
 mode off, with the room target as their setpoint, and leaves the floor setpoint

@@ -361,6 +361,7 @@ class RoomHeating(ClimateEntity, RestoreEntity):
             "demand": round(self._pi.demand, 1),
             "integral": round(self._pi.integral, 1),
             "draught_factor": round(self._factor, 2),
+            "max_position": self._max_position,
             "outdoor_temperature": self._outdoor_temp.state_at(now),
             "wind_speed": self._wind_speed.state_at(now),
             "radiators": {
@@ -376,6 +377,8 @@ class RoomHeating(ClimateEntity, RestoreEntity):
         return {
             "floor_setpoint": self._floor_setpoint,
             "floor_comfort_min": self._settings.comfort_min,
+            "floor_max": self._floor_max,
+            "floor_raise_above": self._floor_settings.raise_above,
             "floor_reason": self._floor_reason,
             "floor_excess": round(excess, 1) if excess is not None else None,
             "floor_last_change": self._floor_last_change.isoformat()

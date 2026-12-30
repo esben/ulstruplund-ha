@@ -199,6 +199,7 @@ async def test_max_position(hass: HomeAssistant, freezer):
     await tick(hass, freezer, 30)
     assert calls.positions()["office_trv_3"] == [20]
     assert hass.states.get(ENTITY).attributes["integral"] <= 20
+    assert hass.states.get(ENTITY).attributes["max_position"] == 20
     # Small steps below the cap: 2 % deadband by default
     hass.states.async_set(ROOM, "21.6")
     await tick(hass, freezer, 5)
@@ -435,6 +436,8 @@ async def test_floor_lowered_when_room_warm(hass: HomeAssistant, freezer):
     state = hass.states.get(ENTITY)
     assert state.attributes["floor_setpoint"] == 32.5
     assert state.attributes["floor_comfort_min"] == 32.0
+    assert state.attributes["floor_max"] == 33
+    assert state.attributes["floor_raise_above"] == 15.0
     assert float(hass.states.get(COMFORT).state) == 32.0
 
     # Radiators at their minimum and the room 0.6 °C above target: lowered
