@@ -69,6 +69,26 @@ def test_reads_main_screen(name):
     assert parse(reading) == EXPECTED[name]
 
 
+# Refilling and restarting the boiler, in daylight, read from the grid found
+# in the dark: (state, temperature, oxygen, feed pulse)
+REFILL = {
+    # The magazine's lid open
+    "fejl_sikkerhed.jpg": ("FEJL: Sikkerhed", 33.0, 19.7, 0.0),
+    # The font draws "O" as "0"; "Træpiller Drift" fits too, but worse
+    "opstart.jpg": ("Træpiller Opstart", 32.8, 20.9, 0.0),
+    "stoppet.jpg": ("Træpiller Stoppet", 32.7, 20.5, 0.0),
+    "daylight_min_temp_stop.jpg": ("Min temp, Stop", 33.3, 19.3, 0.0),
+}
+
+
+@pytest.mark.parametrize("name", REFILL)
+def test_refill_states(name):
+    grid = read_display(image("min_temp_stop_35.7C.jpg")).grid
+    boiler = parse(read_display(image(name), grid))
+    assert boiler is not None
+    assert (boiler.state, boiler.temperature, boiler.oxygen, boiler.feed_pulse) == REFILL[name]
+
+
 def test_h265_glare_from_earlier_grid():
     """Daylight on the scratched glass, in the noisier H.265 stream."""
     grid = read_display(image("h265_night.jpg")).grid

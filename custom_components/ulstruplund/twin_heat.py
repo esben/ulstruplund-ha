@@ -30,7 +30,15 @@ MIN_LABEL_MATCH = 0.8
 # taken to be one of these when it fits its glyphs well enough: lines with
 # the state read clearly fit with a mean error of at most 0.10 and a cell
 # error of at most 0.19, other lines no better than 0.15 and 0.43.
-KNOWN_STATES = ("Træpiller Drift", "** Renser Brænder **", "*  Min temp, Stop  *")
+KNOWN_STATES = (
+    "Træpiller Drift",
+    "Træpiller Opstart",
+    "Træpiller Stoppet",
+    "** Renser Brænder **",
+    "*  Min temp, Stop  *",
+    # The magazine's lid open, while refilling
+    "FEJL: Sikkerhed",
+)
 MAX_STATE_ERROR = 0.12
 MAX_STATE_CELL_ERROR = 0.3
 
@@ -97,17 +105,23 @@ def _line(reading: Reading, label: str) -> int | None:
 def _state(reading: Reading, row: int, end: int) -> str | None:
     """The state in the row's first end cells, without decoration."""
     # A known state that fits is taken even when the text reads clearly, as
-    # a letter lost to a speck can make it read as another, unknown text.
+    # a letter lost to a speck can make it read as another, unknown text. The
+    # best fit wins: the font's glyphs are so alike that, say, "Træpiller
+    # Drift" also fits "Træpiller Opstart" within the limits.
+    fits = []
     for known in KNOWN_STATES:
         if len(known) > end:
             continue
-        errors = reading.match_errors(row, 0, known.ljust(end))
+        # The font draws "O" as "0"
+        errors = reading.match_errors(row, 0, known.replace("O", "0").ljust(end))
         if (
             errors is not None
             and errors.mean() <= MAX_STATE_ERROR
             and errors.max() <= MAX_STATE_CELL_ERROR
         ):
-            return known.strip(" *")
+            fits.append((errors.mean(), known))
+    if fits:
+        return min(fits)[1].strip(" *")
     text = reading.text(row, 0, end)
     if UNKNOWN in text:
         return None
