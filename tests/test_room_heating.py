@@ -421,6 +421,25 @@ async def test_radiators_closed_while_heat_source_cold(hass: HomeAssistant, free
     assert calls.positions()["office_trv_1"] == [25]
 
 
+async def test_heat_source_cold_restored(hass: HomeAssistant, freezer):
+    """A restart while the boiler is cold, and its temperature not yet read."""
+    mock_restore_cache_with_extra_data(
+        hass,
+        [
+            (
+                State(ENTITY, HVACMode.HEAT, {ATTR_TEMPERATURE: 22.5}),
+                {"pi": {"integral": 12.0}, "trvs": {}, "heat_source_low": True},
+            )
+        ],
+    )
+    hass.states.async_set(BOILER, STATE_UNAVAILABLE)
+    calls = await setup(
+        hass, room="21.5", config=room_config(heat_source_temp=BOILER)
+    )
+    assert calls.positions() == {trv: [0] for trv in TRVS}
+    assert hass.states.get(ENTITY).attributes["control_reason"] == "heat_source_low"
+
+
 async def test_floor_left_alone_while_heat_source_cold(hass: HomeAssistant, freezer):
     hass.states.async_set(BOILER, "40.0")
     config = floor_config()

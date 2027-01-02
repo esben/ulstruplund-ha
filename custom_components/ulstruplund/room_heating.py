@@ -274,6 +274,10 @@ class RoomHeating(ClimateEntity, RestoreEntity):
                 self._floor_setpoint = float(setpoint)
             if last_change := floor.get("last_change"):
                 self._floor_last_change = dt_util.parse_datetime(last_change)
+            # The boiler temperature may not be read for a while after a
+            # restart: a cold boiler stays cold until it is read warm.
+            if self._heat_source_entity is not None:
+                self._heat_source_low = bool(data.get("heat_source_low", False))
         self.async_on_remove(async_at_started(self.hass, self._async_at_started))
 
     @callback
@@ -316,6 +320,7 @@ class RoomHeating(ClimateEntity, RestoreEntity):
         return RestoredExtraData(
             {
                 "pi": self._pi.as_dict(),
+                "heat_source_low": self._heat_source_low,
                 "trvs": {trv: tracker.as_dict() for trv, tracker in self._trackers.items()},
                 "floor": {
                     "setpoint": self._floor_setpoint,
