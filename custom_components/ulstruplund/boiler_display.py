@@ -21,6 +21,7 @@ from homeassistant.util import dt as dt_util
 
 from .const import CONF_CAMERA, CONF_SCAN_INTERVAL, DOMAIN
 from .display_reader import UNKNOWN, Quad, Status, read_display
+from .pellet_level import PelletLevel
 from .pellets import PelletMonitor
 from .twin_heat import BoilerStatus, parse
 
@@ -32,7 +33,8 @@ STALE_AFTER = timedelta(minutes=10)
 PROBLEM_AFTER = timedelta(minutes=15)
 CAMERA_TIMEOUT = 30
 # Where the display's characters were last read is stored, so that a restart
-# does not have to find the display from scratch, which fails in daylight.
+# does not have to find the display from scratch, which fails in daylight. So
+# are the pellets fed since the magazine was refilled.
 STORAGE_VERSION = 1
 STORAGE_KEY = f"{DOMAIN}.boiler_display"
 SAVE_DELAY = 600
@@ -90,6 +92,7 @@ class BoilerDisplay:
         self.lines: list[str] = []
         self.problem = False
         self.pellets = PelletMonitor()
+        self.level = PelletLevel()
         self._listeners: list[Callable[[], None]] = []
 
     @callback
@@ -127,12 +130,30 @@ class BoilerDisplay:
     async def _async_load(self) -> None:
         self._loaded = True
         data = await self._store.async_load() or {}
-        grid = data.get(self.camera, {}).get("grid")
-        if grid is not None and self._grid is None:
+        stored = data.get(self.camera, {})
+        grid = stored.get("grid")
+        if grid and self._grid is None:
             self._grid = tuple((float(x), float(y)) for x, y in grid)  # type: ignore[assignment]
+        if (level := stored.get("pellets")) is not None:
+            self.level = PelletLevel.from_dict(level)
 
     def _save(self) -> dict[str, Any]:
-        return {self.camera: {"grid": [list(point) for point in self._grid or ()]}}
+        return {
+            self.camera: {
+                "grid": [list(point) for point in self._grid or ()],
+                "pellets": self.level.as_dict(),
+            }
+        }
+
+    async def async_refilled(self) -> None:
+        """The magazine was refilled, as told by the user."""
+        if not self._loaded:
+            await self._async_load()
+        self.level.refill(dt_util.utcnow())
+        self._store.async_delay_save(self._save, SAVE_DELAY)
+        self._notify_level()
+        for listener in list(self._listeners):
+            listener()
 
     async def _async_update(self, now: datetime) -> None:
         if not self._loaded:
@@ -171,6 +192,10 @@ class BoilerDisplay:
             now, values.get("state"), values.get("feed_pulse"), values.get("oxygen")
         ):
             self._notify_pellets()
+        if self.level.update(
+            now, values.get("state"), values.get("feed_pulse"), self.pellets.empty
+        ):
+            self._notify_level()
         if read:
             # Only a grid that read values is good to start from next time.
             self._grid = grid
@@ -219,5 +244,21 @@ class BoilerDisplay:
             "output, but less and less burns. Refill the magazine; if the display "
             'shows "Min temp, Stop", restart the boiler as well.',
             title=f"{self.name} needs pellets",
+            notification_id=notification_id,
+        )
+
+    def _notify_level(self) -> None:
+        notification_id = f"{DOMAIN}_{self.camera}_pellet_level"
+        empty_at = self.level.empty_at
+        if not self.level.warn or empty_at is None:
+            persistent_notification.async_dismiss(self.hass, notification_id)
+            return
+        when = dt_util.as_local(empty_at).strftime("%A %H:%M")
+        _LOGGER.info("The %s magazine is expected to run empty %s", self.name.lower(), when)
+        persistent_notification.async_create(
+            self.hass,
+            f"The {self.name.lower()}'s pellet magazine is expected to run empty "
+            f"around {when}. Refill it before then.",
+            title=f"{self.name} needs pellets soon",
             notification_id=notification_id,
         )

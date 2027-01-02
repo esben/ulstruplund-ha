@@ -399,6 +399,10 @@ ulstruplund:
 | `sensor.boiler_feed_pulse` | current pellet feed pulse, s |
 | `binary_sensor.boiler_display_camera` | problem: the display is not readable |
 | `binary_sensor.boiler_refill_needed` | problem: the pellet magazine has run empty |
+| `binary_sensor.boiler_refill_soon` | the pellet magazine is expected to run empty within a day |
+| `sensor.boiler_pellets_left` | estimated pellets left in the magazine, % |
+| `sensor.boiler_pellets_empty_at` | when the magazine is expected to run empty |
+| `button.boiler_refilled` | tells that the magazine was refilled |
 
 Every minute, the integration takes a snapshot from the camera, finds the
 display in it, and reads the text by matching the dots of each character
@@ -443,6 +447,21 @@ A notification in Home Assistant says to refill, and its `reason` attribute is
 `burning_out` or `stopped`. It turns off when the boiler has run normally
 again for 15 minutes. For a push notification, use an automation like the one
 above, on `binary_sensor.boiler_refill_needed`.
+
+The pellets left are estimated from the feed pulse: the feeder runs for the
+pulse every cycle, so the pellets fed are taken to be in proportion to the
+pulse integrated over time (in pulse seconds times hours; over gaps of more
+than 10 minutes without a reading, the average rate is taken). A refill is
+seen when the display shows "FEJL: Sikkerhed", while the magazine's lid is
+open; if it was missed, press `button.boiler_refilled`. The magazine is taken
+to be filled to the same level every time, and what it holds is learned when
+it runs empty, as what was fed since the refill (the median of the last three
+times). So the estimates are unknown until the magazine has been refilled and
+then run empty once. The expected time it runs empty is from the average rate
+over the last day. A day before, `binary_sensor.boiler_refill_soon` turns on
+and a notification says to refill; it stays on until the magazine is refilled.
+Attributes on the pellet sensors show the refill time, the pellets used, what
+the magazine holds, and the rate per day.
 
 The camera should see the whole display, straight on if possible, with a
 margin around it, and without reflections or direct sunlight; in strong

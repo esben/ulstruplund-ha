@@ -16,6 +16,8 @@ from homeassistant.exceptions import HomeAssistantError
 from homeassistant.setup import async_setup_component
 from pytest_homeassistant_custom_component.common import async_fire_time_changed
 
+from homeassistant.util import dt as dt_util
+
 from custom_components.ulstruplund.const import DOMAIN
 
 FIXTURES = Path(__file__).parent / "fixtures" / "boiler_display"
@@ -171,3 +173,62 @@ async def test_grid_saved(hass, freezer, get_image, notifications, hass_storage)
     await hass.async_block_till_done()
     grid = hass_storage["ulstruplund.boiler_display"]["data"]["camera.boiler_display"]
     assert len(grid["grid"]) == 4
+
+
+async def test_pellet_level(hass, freezer, get_image, notifications, hass_storage):
+    create, dismiss = notifications
+    # The magazine holds 20 pulse hours, 15 are used, at 0.31 s over the last
+    # day: 5 left, for 16 hours.
+    now = dt_util.utcnow()
+    hass_storage["ulstruplund.boiler_display"] = {
+        "version": 1,
+        "key": "ulstruplund.boiler_display",
+        "data": {
+            "camera.boiler_display": {
+                # Where the display was while it was refilled
+                "grid": GRID,
+                "pellets": {
+                    "total": 15.0,
+                    "time": now.isoformat(),
+                    "history": [[(now - timedelta(hours=24)).isoformat(), 15.0 - 0.31 * 24]],
+                    "refilled": (now - timedelta(days=3)).isoformat(),
+                    "refill_total": 0.0,
+                    "capacities": [20.0],
+                    # Learned from already, as the first reading is stopped
+                    "ran_empty": True,
+                },
+            }
+        },
+    }
+    get_image.return_value = jpeg("daylight_min_temp_stop.jpg")
+    await setup(hass)
+    assert hass.states.get("sensor.boiler_state").state == "Min temp, Stop"
+    left = hass.states.get("sensor.boiler_pellets_left")
+    assert left.state == "25"
+    assert left.attributes["rate_per_day"] == pytest.approx(7.44)
+    empty_at = dt_util.parse_datetime(hass.states.get("sensor.boiler_pellets_empty_at").state)
+    assert abs(empty_at - now - timedelta(hours=5 / 0.31)) < timedelta(minutes=2)
+    # Warned a day before.
+    assert hass.states.get("binary_sensor.boiler_refill_soon").state == "on"
+    titles = [call.kwargs["title"] for call in create.call_args_list]
+    assert "Boiler needs pellets soon" in titles
+    assert hass.states.get("sensor.boiler_pellets_left").attributes["capacities"] == [20.0]
+
+    # The magazine's lid opened to refill it.
+    get_image.return_value = jpeg("fejl_sikkerhed.jpg")
+    await tick(hass, freezer, 1)
+    assert hass.states.get("sensor.boiler_state").state == "FEJL: Sikkerhed"
+    assert hass.states.get("sensor.boiler_pellets_left").state == "100"
+    assert hass.states.get("binary_sensor.boiler_refill_soon").state == "off"
+    dismiss.assert_called_with(hass, "ulstruplund_camera.boiler_display_pellet_level")
+
+
+async def test_refilled_button(hass, freezer, get_image, notifications):
+    await setup(hass)
+    left = hass.states.get("sensor.boiler_pellets_left")
+    assert left.state == "unknown"
+    assert left.attributes["refilled"] is None
+    await hass.services.async_call(
+        "button", "press", {"entity_id": "button.boiler_refilled"}, blocking=True
+    )
+    assert hass.states.get("sensor.boiler_pellets_left").attributes["refilled"] is not None

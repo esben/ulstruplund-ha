@@ -50,6 +50,7 @@ async def async_setup_platform(
             BoilerSensor(boiler, key, name, **kwargs)
             for key, name, kwargs in BOILER_SENSORS
         )
+        entities.extend([PelletsLeftSensor(boiler), PelletsEmptyAtSensor(boiler)])
     async_add_entities(entities)
 
 
@@ -277,3 +278,66 @@ class BoilerSensor(SensorEntity):
     @property
     def native_value(self) -> Any:
         return self._boiler.value(self._key)
+
+
+class _PelletLevelSensor(SensorEntity):
+    """Estimates of the pellets left in the boiler's magazine."""
+
+    _attr_should_poll = False
+    _attr_icon = "mdi:grain"
+
+    def __init__(self, boiler: BoilerDisplay, key: str, name: str) -> None:
+        self._boiler = boiler
+        self._attr_unique_id = f"{DOMAIN}_boiler_{key}"
+        self._attr_name = f"{boiler.name} {name}"
+
+    async def async_added_to_hass(self) -> None:
+        await super().async_added_to_hass()
+        self.async_on_remove(
+            self._boiler.async_add_listener(self.async_write_ha_state)
+        )
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any]:
+        level = self._boiler.level
+        rate = level.rate
+        used = level.used
+        capacity = level.capacity
+        return {
+            "refilled": level.refilled,
+            # Pellets fed, in feed pulse seconds times hours
+            "used": round(used, 2) if used is not None else None,
+            "capacity": round(capacity, 2) if capacity is not None else None,
+            "capacities": [round(c, 2) for c in level.capacities],
+            "rate_per_day": round(rate * 24, 2) if rate is not None else None,
+        }
+
+
+class PelletsLeftSensor(_PelletLevelSensor):
+    """The estimated fraction of pellets left in the magazine."""
+
+    _attr_native_unit_of_measurement = PERCENTAGE
+    _attr_state_class = SensorStateClass.MEASUREMENT
+
+    def __init__(self, boiler: BoilerDisplay) -> None:
+        super().__init__(boiler, "pellets_left", "pellets left")
+
+    @property
+    def native_value(self) -> float | None:
+        level = self._boiler.level.level
+        return round(level * 100) if level is not None else None
+
+
+class PelletsEmptyAtSensor(_PelletLevelSensor):
+    """When the magazine is expected to run empty."""
+
+    _attr_device_class = SensorDeviceClass.TIMESTAMP
+
+    def __init__(self, boiler: BoilerDisplay) -> None:
+        super().__init__(boiler, "pellets_empty_at", "pellets empty at")
+
+    @property
+    def native_value(self) -> datetime | None:
+        empty_at = self._boiler.level.empty_at
+        # Whole minutes, so the state does not change with every reading
+        return empty_at.replace(second=0, microsecond=0) if empty_at else None

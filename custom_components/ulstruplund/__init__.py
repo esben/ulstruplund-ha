@@ -449,11 +449,10 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
             )
         )
     if boiler:
-        hass.async_create_task(
-            async_load_platform(
-                hass, Platform.BINARY_SENSOR, DOMAIN, {"boiler": boiler}, config
+        for platform in (Platform.BINARY_SENSOR, Platform.BUTTON):
+            hass.async_create_task(
+                async_load_platform(hass, platform, DOMAIN, {"boiler": boiler}, config)
             )
-        )
 
     @callback
     def _async_start(hass: HomeAssistant) -> None:
