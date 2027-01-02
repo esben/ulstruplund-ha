@@ -95,3 +95,12 @@ def test_off_when_running_normally_again():
     assert not monitor.empty
     assert monitor.reason is None
     assert monitor.since is None
+
+
+def test_pause_counts_as_running():
+    monitor = PelletMonitor()
+    feed(monitor, 30, state="Min temp, Stop", pulse=0.0, oxygen=19.7)
+    assert monitor.empty
+    # Refilled, and holding back at once as there is little demand.
+    feed(monitor, 30, state="Træpiller Pause", pulse=0.0, oxygen=18.0, start=30)
+    assert not monitor.empty

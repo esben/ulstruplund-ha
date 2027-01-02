@@ -33,6 +33,8 @@ MIN_LABEL_MATCH = 0.8
 KNOWN_STATES = (
     "Træpiller Drift",
     "Træpiller Opstart",
+    # Running, but holding back when there is little demand
+    "Træpiller Pause",
     "Træpiller Stoppet",
     "** Renser Brænder **",
     "*  Min temp, Stop  *",

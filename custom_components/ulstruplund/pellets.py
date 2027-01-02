@@ -33,7 +33,8 @@ EMPTY_OXYGEN = 13.0
 # Back to normal: seen running, and never stopped, over the window, with
 # normal pulses. The oxygen varies too much in normal running to tell
 # (15-minute medians up to 14.6 %).
-RUNNING_STATE = "Træpiller Drift"
+# Pause is running too, holding back when there is little demand.
+RUNNING_STATES = ("Træpiller Drift", "Træpiller Pause")
 NORMAL_FEED_PULSE = 1.0
 STOPPED_STATES = ("Min temp, Stop",)
 
@@ -77,7 +78,7 @@ class PelletMonitor:
         if state in STOPPED_STATES:
             self._set(now, "stopped")
         elif (
-            self._states.count(RUNNING_STATE) >= MIN_READINGS
+            self._running() >= MIN_READINGS
             and pulse is not None
             and o2 is not None
             and pulse >= EMPTY_FEED_PULSE
@@ -86,7 +87,7 @@ class PelletMonitor:
             self._set(now, "burning_out")
         elif (
             self.empty
-            and self._states.count(RUNNING_STATE) >= MIN_READINGS
+            and self._running() >= MIN_READINGS
             and not any(s in STOPPED_STATES for s in self._states)
             and pulse is not None
             and pulse < NORMAL_FEED_PULSE
@@ -94,6 +95,10 @@ class PelletMonitor:
             self.empty = False
             self.since = self.reason = None
         return self.empty != was
+
+    def _running(self) -> int:
+        """The number of readings in the window where it was running."""
+        return sum(state in RUNNING_STATES for state in self._states)
 
     def _set(self, now: datetime, reason: str) -> None:
         if not self.empty:
