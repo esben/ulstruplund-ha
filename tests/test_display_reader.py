@@ -26,6 +26,9 @@ EXPECTED = {
     "dusk_72.4C.jpg": BoilerStatus("Træpiller Drift", 37, 72.4, 9.3, 0.3),
     # The burner being cleaned: the state takes the whole line
     "cleaning_70.3C.jpg": BoilerStatus("Renser Brænder", None, 70.3, 10.3, 0.45),
+    # Out of pellets: the boiler stopped, and the state line blinks
+    "min_temp_stop_35.7C.jpg": BoilerStatus("Min temp, Stop", None, 35.7, 19.3, 0.0),
+    "min_temp_stop_blank.jpg": BoilerStatus(None, None, 35.7, 19.3, 0.0),
     # From the H.265 stream, as Home Assistant gets it
     "h265_night.jpg": BoilerStatus("Træpiller Drift", 36, 72.0, 9.3, 0.37),
     "h265_dawn.jpg": BoilerStatus("Træpiller Drift", 28, 72.5, 12.6, 0.42),

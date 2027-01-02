@@ -30,7 +30,7 @@ MIN_LABEL_MATCH = 0.8
 # taken to be one of these when it fits its glyphs well enough: lines with
 # the state read clearly fit with a mean error of at most 0.10 and a cell
 # error of at most 0.19, other lines no better than 0.15 and 0.43.
-KNOWN_STATES = ("Træpiller Drift", "** Renser Brænder **")
+KNOWN_STATES = ("Træpiller Drift", "** Renser Brænder **", "*  Min temp, Stop  *")
 MAX_STATE_ERROR = 0.12
 MAX_STATE_CELL_ERROR = 0.3
 

@@ -378,7 +378,7 @@ ulstruplund:
 
 | Entity | Display |
 |---|---|
-| `sensor.boiler_state` | operating state, e.g. "Træpiller Drift" or "Renser Brænder" |
+| `sensor.boiler_state` | operating state, e.g. "Træpiller Drift", "Renser Brænder" or "Min temp, Stop" |
 | `sensor.boiler_output` | output, % |
 | `sensor.boiler_temperature` | boiler temperature, °C |
 | `sensor.boiler_flue_gas_oxygen` | O2 in the flue gas, % |
