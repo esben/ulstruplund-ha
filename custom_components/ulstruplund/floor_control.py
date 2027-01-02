@@ -66,6 +66,7 @@ def decide(
     cold_tolerance: float = 0.5,
     hot_tolerance: float = 0.0,
     reverse_flow_margin: float = 0.5,
+    inflow_margin: float = 2.0,
     forecast: Forecast | None = None,
     wait_for_sensor: bool = False,
 ) -> Decision:
@@ -77,7 +78,9 @@ def decide(
 
     If outflow is warmer than inflow by more than reverse_flow_margin, the
     water is pulling heat out of the floor, so the valve is closed. This check
-    is skipped if inflow or outflow temperature is unknown.
+    is skipped if inflow or outflow temperature is unknown. If the inflow is
+    less than inflow_margin above the floor temperature, the water cannot
+    heat the floor (the heat source is out), so the valve is closed too.
 
     If the floor temperature is unknown, the valve is closed, unless
     wait_for_sensor (e.g. a sensor briefly unavailable after a restart).
@@ -101,7 +104,7 @@ def decide(
         and _diff(inflow_temp, outflow_temp) < -reverse_flow_margin
     ):
         return Decision(ValveCommand.CLOSE, Reason.REVERSE_FLOW)
-    if inflow_temp is not None and _diff(inflow_temp, floor_temp) <= 0:
+    if inflow_temp is not None and _diff(inflow_temp, floor_temp) < inflow_margin:
         return Decision(ValveCommand.CLOSE, Reason.INFLOW_TOO_COLD)
     if forecast is not None:
         return _decide_forecast(setpoint, cold_tolerance, hot_tolerance, forecast)

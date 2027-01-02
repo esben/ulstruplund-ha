@@ -141,20 +141,23 @@ async def test_closes_when_inflow_too_cold(hass: HomeAssistant, freezer):
     # Heat source off, circulation pump running
     open_calls, close_calls = await setup(hass, floor="30.0", valve="open")
 
-    # Inflow 35: the 5-minute mean inflow drops below 30 after 4.2 minutes
+    # Inflow 35: the 5-minute mean inflow drops below 32 (floor + 2) after
+    # 2.5 minutes
     hass.states.async_set(INFLOW, "29.0")
     hass.states.async_set(OUTFLOW, "28.5")
-    await tick(hass, freezer, 4)
+    await tick(hass, freezer, 2)
     assert not close_calls
     await tick(hass, freezer, 1)
     assert close_calls
     state = hass.states.get(ENTITY)
     assert state.attributes["control_reason"] == "inflow_too_cold"
 
-    # Heat is back: open again
+    # Heat is back: open again once the mean inflow is floor + 2
     hass.states.async_set(VALVE, "closed")
     hass.states.async_set(INFLOW, "35.0")
     hass.states.async_set(OUTFLOW, "30.0")
+    await tick(hass, freezer, 2)
+    assert not open_calls
     await tick(hass, freezer, 1)
     assert open_calls
 

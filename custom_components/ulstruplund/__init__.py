@@ -64,6 +64,7 @@ from .const import (
     CONF_RAISE_ABOVE,
     CONF_REMOTES,
     CONF_REVERSE_FLOW_MARGIN,
+    CONF_INFLOW_MARGIN,
     CONF_ROOM_HEATING,
     CONF_ROOM_TEMP,
     CONF_SCAN_INTERVAL,
@@ -105,6 +106,7 @@ from .const import (
     DEFAULT_POSITION_DEADBAND,
     DEFAULT_RAISE_ABOVE,
     DEFAULT_REVERSE_FLOW_MARGIN,
+    DEFAULT_INFLOW_MARGIN,
     DEFAULT_ROOM_MAX_TEMP,
     DEFAULT_ROOM_MIN_TEMP,
     DEFAULT_SETPOINT,
@@ -157,6 +159,9 @@ FLOOR_HEATING_SCHEMA = vol.Schema(
         vol.Optional(
             CONF_REVERSE_FLOW_MARGIN, default=DEFAULT_REVERSE_FLOW_MARGIN
         ): vol.Coerce(float),
+        vol.Optional(CONF_INFLOW_MARGIN, default=DEFAULT_INFLOW_MARGIN): vol.All(
+            vol.Coerce(float), vol.Range(min=0)
+        ),
         vol.Optional(CONF_CONTROL, default=CONTROL_HYSTERESIS): vol.In(
             [CONTROL_HYSTERESIS, CONTROL_PREDICTIVE]
         ),

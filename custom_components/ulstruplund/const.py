@@ -16,6 +16,7 @@ CONF_MAX_TEMP = "max_temp"
 CONF_COLD_TOLERANCE = "cold_tolerance"
 CONF_HOT_TOLERANCE = "hot_tolerance"
 CONF_REVERSE_FLOW_MARGIN = "reverse_flow_margin"
+CONF_INFLOW_MARGIN = "inflow_margin"
 CONF_CONTROL = "control"
 CONF_DEAD_TIME = "dead_time"
 CONF_LAG = "lag"
@@ -32,6 +33,7 @@ DEFAULT_MAX_TEMP = 35.0
 DEFAULT_COLD_TOLERANCE = 0.5
 DEFAULT_HOT_TOLERANCE = 0.0
 DEFAULT_REVERSE_FLOW_MARGIN = 0.5
+DEFAULT_INFLOW_MARGIN = 2.0
 DEFAULT_MIN_SWITCH_INTERVAL = timedelta(minutes=30)
 # The required inflow temperature is the one at which the valve must be open
 # this fraction of the time to hold the setpoint

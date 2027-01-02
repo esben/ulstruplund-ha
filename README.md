@@ -42,6 +42,7 @@ ulstruplund:
 | `cold_tolerance` | 0.5 | Open when floor is this much below setpoint |
 | `hot_tolerance` | 0.0 | Close when floor is more than this above setpoint |
 | `reverse_flow_margin` | 0.5 | Close when outflow exceeds inflow by more than this (5-minute averages) |
+| `inflow_margin` | 2.0 | Close when inflow is less than this above the floor temperature (5-minute average), as when the boiler is out |
 | `control` | `hysteresis` | `hysteresis` or `predictive` (see below) |
 | `dead_time`, `lag` | | Floor model, required for predictive control |
 | `heating_coefficient`, `cooling_coefficient` | | Floor model (per hour), required for predictive control |

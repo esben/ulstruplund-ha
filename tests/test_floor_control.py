@@ -57,7 +57,8 @@ def test_reverse_flow(inflow, outflow, command):
     [
         (30.0, ValveCommand.CLOSE, Reason.INFLOW_TOO_COLD),
         (31.0, ValveCommand.CLOSE, Reason.INFLOW_TOO_COLD),
-        (31.1, ValveCommand.OPEN, Reason.BELOW_SETPOINT),
+        (32.9, ValveCommand.CLOSE, Reason.INFLOW_TOO_COLD),
+        (33.0, ValveCommand.OPEN, Reason.BELOW_SETPOINT),
         (None, ValveCommand.OPEN, Reason.BELOW_SETPOINT),
     ],
 )

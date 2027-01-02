@@ -53,6 +53,7 @@ from .const import (
     CONF_MIN_TEMP,
     CONF_OUTFLOW_TEMP,
     CONF_REVERSE_FLOW_MARGIN,
+    CONF_INFLOW_MARGIN,
     CONF_ROOM_TEMP,
     CONF_SETPOINT,
     CONF_VALVE,
@@ -133,6 +134,7 @@ class FloorThermostat(ClimateEntity, RestoreEntity):
         self._cold_tolerance: float = conf[CONF_COLD_TOLERANCE]
         self._hot_tolerance: float = conf[CONF_HOT_TOLERANCE]
         self._reverse_flow_margin: float = conf[CONF_REVERSE_FLOW_MARGIN]
+        self._inflow_margin: float = conf[CONF_INFLOW_MARGIN]
         self._attr_min_temp = conf[CONF_MIN_TEMP]
         self._attr_max_temp = conf[CONF_MAX_TEMP]
         self._attr_target_temperature = conf[CONF_SETPOINT]
@@ -393,6 +395,7 @@ class FloorThermostat(ClimateEntity, RestoreEntity):
             cold_tolerance=self._cold_tolerance,
             hot_tolerance=self._hot_tolerance,
             reverse_flow_margin=self._reverse_flow_margin,
+            inflow_margin=self._inflow_margin,
             forecast=self._forecast,
             wait_for_sensor=self._floor_unavailable_since is not None
             and now - self._floor_unavailable_since < SENSOR_GRACE,
