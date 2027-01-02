@@ -16,6 +16,7 @@ from homeassistant.const import CONF_NAME
 from homeassistant.core import CALLBACK_TYPE, HomeAssistant, callback
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.event import async_track_time_interval
+from homeassistant.helpers.storage import Store
 from homeassistant.util import dt as dt_util
 
 from .const import CONF_CAMERA, CONF_SCAN_INTERVAL, DOMAIN
@@ -30,6 +31,11 @@ STALE_AFTER = timedelta(minutes=10)
 # The camera is reported as a problem after this long without a reading.
 PROBLEM_AFTER = timedelta(minutes=15)
 CAMERA_TIMEOUT = 30
+# Where the display's characters were last read is stored, so that a restart
+# does not have to find the display from scratch, which fails in daylight.
+STORAGE_VERSION = 1
+STORAGE_KEY = f"{DOMAIN}.boiler_display"
+SAVE_DELAY = 600
 
 CAMERA_UNAVAILABLE = "camera_unavailable"
 OTHER_SCREEN = "other_screen"
@@ -76,6 +82,8 @@ class BoilerDisplay:
         self._interval: timedelta = conf[CONF_SCAN_INTERVAL]
         self._values: dict[str, _Value] = {}
         self._grid: Quad | None = None
+        self._store: Store[dict[str, Any]] = Store(hass, STORAGE_VERSION, STORAGE_KEY)
+        self._loaded = False
         self._last_success = dt_util.utcnow()
         self._busy = False
         self.reason: str | None = None
@@ -116,7 +124,19 @@ class BoilerDisplay:
         for listener in list(self._listeners):
             listener()
 
+    async def _async_load(self) -> None:
+        self._loaded = True
+        data = await self._store.async_load() or {}
+        grid = data.get(self.camera, {}).get("grid")
+        if grid is not None and self._grid is None:
+            self._grid = tuple((float(x), float(y)) for x, y in grid)  # type: ignore[assignment]
+
+    def _save(self) -> dict[str, Any]:
+        return {self.camera: {"grid": [list(point) for point in self._grid or ()]}}
+
     async def _async_update(self, now: datetime) -> None:
+        if not self._loaded:
+            await self._async_load()
         try:
             image = await camera.async_get_image(
                 self.hass, self.camera, timeout=CAMERA_TIMEOUT
@@ -154,6 +174,7 @@ class BoilerDisplay:
         if read:
             # Only a grid that read values is good to start from next time.
             self._grid = grid
+            self._store.async_delay_save(self._save, SAVE_DELAY)
             self._last_success = now
             self.reason = None
             self._set_problem(False)

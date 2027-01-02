@@ -10,6 +10,7 @@ from PIL import Image as PILImage
 import pytest
 
 from homeassistant.components.camera import Image
+from homeassistant.const import EVENT_HOMEASSISTANT_FINAL_WRITE
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.setup import async_setup_component
@@ -145,3 +146,28 @@ async def test_refill_needed(hass, freezer, get_image, notifications):
     await tick(hass, freezer, 15)
     assert hass.states.get(refill).state == "off"
     dismiss.assert_called_with(hass, "ulstruplund_camera.boiler_display_pellets")
+
+
+GRID = [[127.6, 486.3], [1629.9, 435.0], [66.3, 903.3], [1667.2, 875.0]]
+
+
+async def test_grid_stored_for_restart(hass, freezer, get_image, notifications, hass_storage):
+    """After a restart in daylight, the display is read where it last was."""
+    hass_storage["ulstruplund.boiler_display"] = {
+        "version": 1,
+        "key": "ulstruplund.boiler_display",
+        "data": {"camera.boiler_display": {"grid": GRID}},
+    }
+    get_image.return_value = jpeg("daylight_min_temp_stop.jpg")
+    await setup(hass)
+    assert hass.states.get("sensor.boiler_temperature").state == "33.3"
+    assert hass.states.get("sensor.boiler_state").state == "Min temp, Stop"
+
+
+async def test_grid_saved(hass, freezer, get_image, notifications, hass_storage):
+    await setup(hass)
+    # Written when Home Assistant stops, or after the save delay
+    hass.bus.async_fire(EVENT_HOMEASSISTANT_FINAL_WRITE)
+    await hass.async_block_till_done()
+    grid = hass_storage["ulstruplund.boiler_display"]["data"]["camera.boiler_display"]
+    assert len(grid["grid"]) == 4
