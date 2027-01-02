@@ -133,3 +133,26 @@ def test_stored_and_restored():
     assert restored.rate == pytest.approx(level.rate)
     assert restored.warn
     assert restored.empty_at == level.empty_at
+
+
+def test_fed_while_restarting():
+    level = filled(1000.0)
+    run(level, 6 * 60, pulse=1.0, start=1)
+    used = level.used
+    # Home Assistant is down for an hour, the last 10 minutes of it not
+    # stored (a crash): the boiler was fed at the average rate meanwhile.
+    stored = level.as_dict()
+    restored = PelletLevel.from_dict(stored)
+    run(restored, 1, pulse=1.0, start=6 * 60 + 1 + 60)
+    assert restored.used - used == pytest.approx(1.0, abs=0.05)
+
+
+def test_learned_once_across_restart():
+    level = PelletLevel()
+    run(level, 1, state=REFILL)
+    run(level, 600, start=1)
+    run(level, 1, empty=True, start=601)
+    restored = PelletLevel.from_dict(level.as_dict())
+    # Still stopped after the restart.
+    run(restored, 5, empty=True, start=610)
+    assert len(restored.capacities) == 1

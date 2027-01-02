@@ -232,3 +232,17 @@ async def test_refilled_button(hass, freezer, get_image, notifications):
         "button", "press", {"entity_id": "button.boiler_refilled"}, blocking=True
     )
     assert hass.states.get("sensor.boiler_pellets_left").attributes["refilled"] is not None
+
+
+async def test_pellet_level_saved(hass, freezer, get_image, notifications, hass_storage):
+    await setup(hass)
+    await hass.services.async_call(
+        "button", "press", {"entity_id": "button.boiler_refilled"}, blocking=True
+    )
+    await tick(hass, freezer, 30)
+    hass.bus.async_fire(EVENT_HOMEASSISTANT_FINAL_WRITE)
+    await hass.async_block_till_done()
+    stored = hass_storage["ulstruplund.boiler_display"]["data"]["camera.boiler_display"]
+    # 30 minutes at 0.31 s
+    assert stored["pellets"]["refilled"] is not None
+    assert stored["pellets"]["total"] == pytest.approx(0.31 / 2, abs=0.01)
