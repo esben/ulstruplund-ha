@@ -25,6 +25,7 @@ class Reason(StrEnum):
     OFF = "off"
     ROOM_SENSOR_UNAVAILABLE_WAITING = "room_sensor_unavailable_waiting"
     ROOM_SENSOR_UNAVAILABLE = "room_sensor_unavailable"
+    HEAT_SOURCE_LOW = "heat_source_low"
     CONTROLLING = "controlling"
 
 
@@ -196,6 +197,7 @@ class FloorReason(StrEnum):
     AT_MAX = "at_max"
     AT_COMFORT_MIN = "at_comfort_min"
     COMFORT_MIN_RAISED = "comfort_min_raised"
+    HEAT_SOURCE_LOW = "heat_source_low"
 
 
 @dataclass(frozen=True)

@@ -187,6 +187,7 @@ ulstruplund:
         - sensor.shelly_blu_h_t_display_zb_temperature
       target: 22.5
       weather: weather.forecast_home
+      heat_source_temp: sensor.boiler_temperature
       floor:
         thermostats:
           - climate.office_floor_loop_1
@@ -214,6 +215,8 @@ ulstruplund:
 | `target` | 21.0 | Initial room target (the restored value wins after the first start) |
 | `min_temp` / `max_temp` | 15.0 / 28.0 | Target range in the UI |
 | `weather` | none | Weather entity for the outdoor temperature and wind speed; without it, the draught minimum is always `draught_min` |
+| `heat_source_temp` | none | Boiler temperature sensor; while it is below `heat_source_min`, the radiators are closed |
+| `heat_source_min` | 50.0 | Below this boiler temperature the water cannot heat the room, °C; warm again from 5 °C above |
 | `floor` | none | Floor heating to control, see below; without it, the floor setpoint is left alone |
 | `radiators` | required | The radiators, see below |
 | `kp` | 20 | Gain: valve opening per °C below the target, % |
@@ -267,6 +270,16 @@ the UI, is kept for `override_duration`; turning the knob again restarts it.
 The `radiators` attribute shows each radiator's minimum, position and override.
 The `demand`, `draught_factor` and `control_reason` attributes show what the
 controller is doing; `max_position` shows the configured cap.
+
+With `heat_source_temp`, the radiators are closed, draught minimum included,
+while the boiler is below `heat_source_min`, as when it has run out of pellets:
+cold water cannot heat the room, and opening further would only take the
+boiler's heat when it starts again. The controller and the floor setpoint are
+left as they are meanwhile (`control_reason` and `floor_reason` are
+`heat_source_low`), and carry on where they left off once the boiler is 5 °C
+above its minimum again. An unavailable boiler temperature changes nothing.
+The floor thermostats close their valves by themselves when the inflow is less
+than `inflow_margin` above the floor.
 
 With `floor`, the floor setpoint is moved so the radiators can go back to
 their minimum: every `interval`, if the radiators have been open more than

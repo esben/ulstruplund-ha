@@ -380,6 +380,60 @@ async def test_restores_draught_minimum(hass: HomeAssistant):
     assert calls.positions()["office_trv_3"] == [10]
 
 
+BOILER = "sensor.boiler_temperature"
+
+
+async def test_radiators_closed_while_heat_source_cold(hass: HomeAssistant, freezer):
+    hass.states.async_set(BOILER, "72.0")
+    calls = await setup(
+        hass, room="21.5", config=room_config(heat_source_temp=BOILER)
+    )
+    assert calls.positions()["office_trv_3"] == [20]
+    assert hass.states.get(ENTITY).attributes["heat_source_low"] is False
+    await tick(hass, freezer, 15)
+    integral = hass.states.get(ENTITY).attributes["integral"]
+    assert integral == 5.0
+
+    # Out of pellets: below 50 °C the radiators are closed, the draught
+    # minimum too, and the controller stops winding up
+    calls.clear()
+    hass.states.async_set(BOILER, "49.9")
+    await hass.async_block_till_done()
+    assert calls.positions() == {trv: [0] for trv in TRVS}
+    state = hass.states.get(ENTITY)
+    assert state.attributes["control_reason"] == "heat_source_low"
+    assert state.attributes["heat_source_low"] is True
+    await tick(hass, freezer, 60)
+    assert calls.positions() == {trv: [0] for trv in TRVS}
+    assert hass.states.get(ENTITY).attributes["integral"] == integral
+
+    # A missing reading changes nothing; warm again only from 55 °C
+    hass.states.async_set(BOILER, STATE_UNAVAILABLE)
+    await tick(hass, freezer, 1)
+    hass.states.async_set(BOILER, "54.9")
+    await tick(hass, freezer, 1)
+    assert hass.states.get(ENTITY).attributes["control_reason"] == "heat_source_low"
+    calls.clear()
+    hass.states.async_set(BOILER, "55.0")
+    await hass.async_block_till_done()
+    assert hass.states.get(ENTITY).attributes["control_reason"] == "controlling"
+    assert calls.positions()["office_trv_3"] == [25]
+    assert calls.positions()["office_trv_1"] == [25]
+
+
+async def test_floor_left_alone_while_heat_source_cold(hass: HomeAssistant, freezer):
+    hass.states.async_set(BOILER, "40.0")
+    config = floor_config()
+    config[DOMAIN]["room_heating"][0]["heat_source_temp"] = BOILER
+    await setup_floor(hass, room="22.0", config=config)
+    for trv in TRVS:
+        await report(hass, trv, 40)
+    await tick(hass, freezer, 240)
+    # The radiators would raise the floor setpoint, but they are closed
+    assert floor_setpoints(hass) == [32.5, 32.5]
+    assert hass.states.get(ENTITY).attributes["floor_reason"] == "heat_source_low"
+
+
 # Floor loop: real floor thermostats from the same integration
 
 LOOPS = ["climate.office_floor_loop_1", "climate.office_floor_loop_2"]

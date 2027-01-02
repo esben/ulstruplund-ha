@@ -93,6 +93,7 @@ ulstruplund:
         - sensor.shelly_blu_h_t_display_zb_temperature
       target: 22.5
       weather: weather.forecast_home
+      heat_source_temp: sensor.boiler_temperature
       floor:
         thermostats:
           - climate.office_floor_loop_1
@@ -122,6 +123,8 @@ TRV 3 and 4. The 8 % is a starting point.
 | `room_temp` | required | One or more room temperature sensors; the first available one is used |
 | `target` | 21.0 | Initial room target (the restored value wins after the first start) |
 | `weather` | none | Weather entity for the outdoor temperature and wind speed; without it, the draught minimum is always `draught_min` |
+| `heat_source_temp` | none | Boiler temperature; below `heat_source_min` the radiators are closed |
+| `heat_source_min` | 50 | Boiler temperature below which the water cannot heat the room, °C |
 | `floor.thermostats` | required | Floor thermostats (`floor_heating` entries) whose setpoint is controlled |
 | `floor.comfort_min` | required | Initial comfort minimum for the floor, °C |
 | `floor.max` | required | Highest floor setpoint, °C |
@@ -274,6 +277,14 @@ floor thermostat on or off.
   is available for 15 minutes, the TRVs are put back in auto mode (as when
   off), and the floor setpoint is no longer changed. When a sensor comes back,
   control resumes.
+- **Boiler cold** (e.g. out of pellets, 2 January 2027): below
+  `heat_source_min`, the radiators are closed, draught minimum included, as
+  the water cannot heat the room. Opening them further would only take the
+  boiler's heat when it starts again. The integral and the floor setpoint are
+  frozen, and control carries on where it left off from 5 °C above the
+  minimum. The floor thermostats close their valves themselves when the
+  inflow is less than 2 °C above the floor. An unavailable boiler
+  temperature (the camera in sunlight) changes nothing.
 - **TRV unavailable:** it is skipped; when it comes back (e.g. after a
   battery change, which also makes it recalibrate), manual mode and its
   position are written again. Positions it reports in the first 10 minutes

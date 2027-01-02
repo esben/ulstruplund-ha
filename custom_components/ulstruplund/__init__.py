@@ -78,6 +78,8 @@ from .const import (
     CONF_TRV,
     CONF_VALVE,
     CONF_WEATHER,
+    CONF_HEAT_SOURCE_MIN,
+    CONF_HEAT_SOURCE_TEMP,
     CONTROL_HYSTERESIS,
     CONTROL_PREDICTIVE,
     DEFAULT_BOILER_NAME,
@@ -94,6 +96,7 @@ from .const import (
     DEFAULT_KP,
     DEFAULT_LOWER_MARGIN,
     DEFAULT_MAX_POSITION,
+    DEFAULT_HEAT_SOURCE_MIN,
     DEFAULT_MANUAL_TIMEOUT,
     DEFAULT_MAX_TEMP,
     DEFAULT_MIN_SWITCH_INTERVAL,
@@ -243,6 +246,10 @@ ROOM_HEATING_SCHEMA = vol.Schema(
         vol.Optional(CONF_MIN_TEMP, default=DEFAULT_ROOM_MIN_TEMP): vol.Coerce(float),
         vol.Optional(CONF_MAX_TEMP, default=DEFAULT_ROOM_MAX_TEMP): vol.Coerce(float),
         vol.Optional(CONF_WEATHER): cv.entity_domain("weather"),
+        vol.Optional(CONF_HEAT_SOURCE_TEMP): cv.entity_domain("sensor"),
+        vol.Optional(
+            CONF_HEAT_SOURCE_MIN, default=DEFAULT_HEAT_SOURCE_MIN
+        ): vol.Coerce(float),
         vol.Optional(CONF_FLOOR): FLOOR_SCHEMA,
         vol.Required(CONF_RADIATORS): vol.All(
             cv.ensure_list, vol.Length(min=1), [RADIATOR_SCHEMA]

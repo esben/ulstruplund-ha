@@ -61,6 +61,8 @@ from .const import (
     CONF_DRAUGHT_REF_TEMP,
     CONF_DRAUGHT_REF_WIND,
     CONF_FLOOR,
+    CONF_HEAT_SOURCE_MIN,
+    CONF_HEAT_SOURCE_TEMP,
     CONF_INTEGRAL_TIME,
     CONF_INTERVAL,
     CONF_KP,
@@ -111,6 +113,9 @@ MANUAL_RETRY = timedelta(minutes=5)
 FLOOR_RESEND = timedelta(minutes=10)
 # How long to wait for the number entities to restore the draught minimums
 SETTINGS_TIMEOUT = 60
+# The heat source counts as warm again this much above its minimum, so that
+# it is not switched back and forth while it hovers around the minimum.
+HEAT_SOURCE_HYSTERESIS = 5.0
 
 
 COMFORT_MIN_KEY = "floor_comfort_min"
@@ -194,6 +199,9 @@ class RoomHeating(ClimateEntity, RestoreEntity):
         self._attr_name = settings.name
         self._room_entities: list[str] = conf[CONF_ROOM_TEMP]
         self._weather_entity: str | None = conf.get(CONF_WEATHER)
+        self._heat_source_entity: str | None = conf.get(CONF_HEAT_SOURCE_TEMP)
+        self._heat_source_min: float = conf[CONF_HEAT_SOURCE_MIN]
+        self._heat_source_low = False
         self._attr_min_temp = conf[CONF_MIN_TEMP]
         self._attr_max_temp = conf[CONF_MAX_TEMP]
         self._attr_target_temperature = conf[CONF_TARGET]
@@ -323,6 +331,8 @@ class RoomHeating(ClimateEntity, RestoreEntity):
         entities = list(self._room_entities)
         if self._weather_entity is not None:
             entities.append(self._weather_entity)
+        if self._heat_source_entity is not None:
+            entities.append(self._heat_source_entity)
         for radiator in self._settings.radiators:
             entities += [radiator.manual_mode_entity, radiator.position_entity]
         return entities
@@ -361,6 +371,7 @@ class RoomHeating(ClimateEntity, RestoreEntity):
             "demand": round(self._pi.demand, 1),
             "integral": round(self._pi.integral, 1),
             "draught_factor": round(self._factor, 2),
+            "heat_source_low": self._heat_source_low,
             "max_position": self._max_position,
             "outdoor_temperature": self._outdoor_temp.state_at(now),
             "wind_speed": self._wind_speed.state_at(now),
@@ -430,6 +441,10 @@ class RoomHeating(ClimateEntity, RestoreEntity):
         if entity_id in self._room_entities:
             self.async_write_ha_state()
             return
+        if entity_id == self._heat_source_entity:
+            # Act at once when it crosses its minimum, not at the next step
+            self.hass.async_create_task(self._async_control(now))
+            return
         for radiator in self._settings.radiators:
             if entity_id == radiator.position_entity:
                 self._position_changed(radiator, now)
@@ -495,6 +510,30 @@ class RoomHeating(ClimateEntity, RestoreEntity):
         elif self._factor_at is None or now - self._factor_at > WEATHER_GRACE:
             self._factor = 1.0
 
+    def _update_heat_source(self) -> None:
+        """Whether the heat source is too cold to heat the room.
+
+        An unavailable heat source temperature leaves it as it was, as the
+        boiler display camera can miss readings for a while.
+        """
+        if self._heat_source_entity is None:
+            return
+        temp = self._float_state(self._heat_source_entity)
+        if temp is None:
+            return
+        if self._heat_source_low:
+            low = temp < self._heat_source_min + HEAT_SOURCE_HYSTERESIS
+        else:
+            low = temp < self._heat_source_min
+        if low != self._heat_source_low:
+            _LOGGER.warning(
+                "%s: heat source %s at %.1f °C",
+                self.entity_id,
+                "too cold, radiators closed" if low else "warm again",
+                temp,
+            )
+        self._heat_source_low = low
+
     def _minimum(self, radiator: RadiatorSettings) -> float:
         return min(
             draught_minimum(radiator.draught_min, self._factor, self._draught),
@@ -508,6 +547,7 @@ class RoomHeating(ClimateEntity, RestoreEntity):
         if tick:
             self._last_tick = now
         self._update_draught_factor(now)
+        self._update_heat_source()
         room_temp = self.current_temperature
         if room_temp is None:
             if self._room_unavailable_since is None:
@@ -517,6 +557,8 @@ class RoomHeating(ClimateEntity, RestoreEntity):
 
         if self._attr_hvac_mode != HVACMode.HEAT:
             reason = Reason.OFF
+        elif self._heat_source_low:
+            reason = Reason.HEAT_SOURCE_LOW
         elif room_temp is None:
             if now - self._room_unavailable_since < ROOM_SENSOR_GRACE:
                 reason = Reason.ROOM_SENSOR_UNAVAILABLE_WAITING
@@ -534,6 +576,15 @@ class RoomHeating(ClimateEntity, RestoreEntity):
                 await self._async_control_radiator(radiator, now)
             if self._settings.floor is not None:
                 await self._async_control_floor(now, room_temp)
+        elif reason == Reason.HEAT_SOURCE_LOW:
+            # The water cannot heat the room: close the radiators instead of
+            # opening them further, and leave the floor setpoint and the
+            # controller as they are, so they carry on where they left off
+            # once the heat source is warm again.
+            for radiator in self._settings.radiators:
+                await self._async_control_radiator(radiator, now, closed=True)
+            self._floor_window_start = None
+            self._floor_reason = FloorReason.HEAT_SOURCE_LOW
         else:
             # The floor setpoint is left as it is, and the next decision
             # averages over a full interval after control resumes
@@ -544,7 +595,9 @@ class RoomHeating(ClimateEntity, RestoreEntity):
                 await self._async_release(radiator)
         self.async_write_ha_state()
 
-    async def _async_control_radiator(self, radiator: RadiatorSettings, now: datetime) -> None:
+    async def _async_control_radiator(
+        self, radiator: RadiatorSettings, now: datetime, closed: bool = False
+    ) -> None:
         tracker = self._trackers[radiator.trv]
         if self._position(radiator) is None:
             return
@@ -567,8 +620,8 @@ class RoomHeating(ClimateEntity, RestoreEntity):
                 )
             return
         self._manual_requested.pop(radiator.trv, None)
-        minimum = self._minimum(radiator)
-        target = round(max(self._pi.demand, minimum))
+        minimum = 0.0 if closed else self._minimum(radiator)
+        target = 0 if closed else round(max(self._pi.demand, minimum))
         position = tracker.next_write(
             target, round(minimum), now, self._deadband, self._min_write_interval
         )
