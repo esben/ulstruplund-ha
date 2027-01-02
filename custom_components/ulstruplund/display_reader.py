@@ -50,6 +50,9 @@ FINE_STEPS = (1, 0.5, 0.25, 0.1)
 # A hint is used without the window when at most this fraction of cells is
 # unclear.
 MAX_HINT_UNCLEAR = 0.1
+# Further window candidates are only tried while more than this fraction of
+# cells is unclear, as each one takes as long as the first.
+GOOD_UNCLEAR = 0.05
 # A cell matches a glyph when the mean squared error per dot is at most
 # MAX_ERROR, and the next best glyph is at least MIN_MARGIN worse.
 MAX_ERROR = 0.15
@@ -260,8 +263,22 @@ def _intersect(vertical, horizontal) -> Point:
     return a1 * y + b1, y
 
 
+# Fractions of the first threshold also tried. In daylight the upper part
+# of the window can be much less green than the lower part, and the first
+# threshold then splits the window rather than separating it from the bezel.
+LOWER_THRESHOLDS = (0.7, 0.5, 0.4)
+
+
 def find_window(rgb: np.ndarray) -> tuple[Status, Quad | None]:
     """Find the LCD window's corners in the image."""
+    status, windows = find_windows(rgb)
+    return status, windows[0] if windows else None
+
+
+def find_windows(rgb: np.ndarray) -> tuple[Status, list[Quad]]:
+    """Find candidates for the LCD window's corners in the image, the most
+    likely first: the one whose grid reads best is to be used. The status
+    is that of the first threshold tried, when no candidate is found."""
     height, width = rgb.shape[:2]
     scale = SEARCH_WIDTH / width
     small = np.asarray(
@@ -269,18 +286,28 @@ def find_window(rgb: np.ndarray) -> tuple[Status, Quad | None]:
     )
     r, g, b = small[..., 0], small[..., 1], small[..., 2]
     green = g - (r + b) / 2
-    threshold = max(_otsu(green), 4.0)
+    otsu = _otsu(green)
+    threshold = max(otsu, 4.0)
     status, quad = _find_window(green > threshold, scale)
+    windows = [quad] if status is Status.OK else []
     if status is Status.OK:
-        return status, quad
-    # In daylight the grey bezel turns slightly green and the first threshold
-    # only separates it from the red housing; split the greener part again.
-    upper = green[green > threshold]
-    if upper.size:
-        second, _ = _find_window(green > max(_otsu(upper), 4.0), scale)
-        if second is Status.OK:
-            return second, _
-    return status, quad
+        for fraction in LOWER_THRESHOLDS:
+            lower = otsu * fraction
+            if lower < 4.0:
+                break
+            found, quad = _find_window(green > lower, scale)
+            if found is Status.OK:
+                windows.append(quad)
+    else:
+        # In daylight the grey bezel turns slightly green and the first
+        # threshold only separates it from the red housing; split the
+        # greener part again.
+        upper = green[green > threshold]
+        if upper.size:
+            found, quad = _find_window(green > max(_otsu(upper), 4.0), scale)
+            if found is Status.OK:
+                windows.append(quad)
+    return (Status.OK if windows else status), windows
 
 
 def _find_window(mask: np.ndarray, scale: float) -> tuple[Status, Quad | None]:
@@ -547,21 +574,30 @@ def read_display(image: Image.Image, hint: Quad | None = None) -> Reading:
     matches the font best is used. It also covers for the window not being
     found, as long as it reads well.
     """
-    status, window = find_window(np.asarray(image.convert("RGB")))
+    status, windows = find_windows(np.asarray(image.convert("RGB")))
     readings = []
-    if window is not None:
+
+    def read_window(window: Quad) -> None:
         to_image = homography(_UNIT, window)
         corners = np.array([project(to_image, u, v) for u, v in GRID_IN_WINDOW])
         # Coarse steps reach further, but can also wander off.
-        readings.append(_read_at(image, corners, (2, *FINE_STEPS)))
-        readings.append(_read_at(image, corners))
+        for steps in ((2, *FINE_STEPS), FINE_STEPS):
+            reading = _read_at(image, corners, steps)
+            if reading.errors is not None:
+                readings.append(reading)
+
+    if windows:
+        read_window(windows[0])
     if hint is not None:
         reading = _read_at(image, np.array(hint, float))
-        if window is not None or (
-            reading.errors is not None and _score(reading)[0] <= MAX_HINT_UNCLEAR
+        if reading.errors is not None and (
+            windows or _score(reading)[0] <= MAX_HINT_UNCLEAR
         ):
             readings.append(reading)
-    readings = [r for r in readings if r.errors is not None]
+    for window in windows[1:]:
+        if readings and min(_score(r)[0] for r in readings) <= GOOD_UNCLEAR:
+            break
+        read_window(window)
     if not readings:
         return Reading(status if status is not Status.OK else Status.NOT_VISIBLE)
     return min(readings, key=_score)

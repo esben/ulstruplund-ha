@@ -34,6 +34,8 @@ EXPECTED = {
     "h265_dawn.jpg": BoilerStatus("Træpiller Drift", 28, 72.5, 12.6, 0.42),
     # Zoomed from 2.8 to 3.0 mm: the display grew and turned a little.
     "zoom_3.0.jpg": BoilerStatus("Træpiller Drift", 44, 72.3, 10.9, 0.55),
+    # Daylight, where the window's upper part is much less green than its lower part
+    "zoom_2.8_daylight.jpg": BoilerStatus("Træpiller Drift", 100, 67.4, 7.5, 1.27),
 }
 
 # Sun from the window washes out the display; (temperature, oxygen, feed pulse)
