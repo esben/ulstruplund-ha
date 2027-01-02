@@ -1,4 +1,4 @@
-"""Binary sensor reporting when the boiler display camera needs attention."""
+"""Binary sensors reporting when the boiler or its display camera needs attention."""
 
 from typing import Any
 
@@ -23,7 +23,8 @@ async def async_setup_platform(
     """Set up binary sensors from the integration's YAML config."""
     if discovery_info is None:
         return
-    async_add_entities([BoilerDisplayProblem(discovery_info["boiler"])])
+    boiler = discovery_info["boiler"]
+    async_add_entities([BoilerDisplayProblem(boiler), BoilerRefillNeeded(boiler)])
 
 
 class BoilerDisplayProblem(BinarySensorEntity):
@@ -56,3 +57,31 @@ class BoilerDisplayProblem(BinarySensorEntity):
             "description": REASONS.get(reason) if reason else None,
             "text": self._boiler.lines,
         }
+
+
+class BoilerRefillNeeded(BinarySensorEntity):
+    """On when the boiler's pellet magazine has run empty."""
+
+    _attr_should_poll = False
+    _attr_device_class = BinarySensorDeviceClass.PROBLEM
+    _attr_icon = "mdi:grain"
+
+    def __init__(self, boiler: BoilerDisplay) -> None:
+        self._boiler = boiler
+        self._attr_unique_id = f"{DOMAIN}_boiler_refill_needed"
+        self._attr_name = f"{boiler.name} refill needed"
+
+    async def async_added_to_hass(self) -> None:
+        await super().async_added_to_hass()
+        self.async_on_remove(
+            self._boiler.async_add_listener(self.async_write_ha_state)
+        )
+
+    @property
+    def is_on(self) -> bool:
+        return self._boiler.pellets.empty
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any]:
+        pellets = self._boiler.pellets
+        return {"reason": pellets.reason, "since": pellets.since}

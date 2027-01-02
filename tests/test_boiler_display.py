@@ -118,3 +118,30 @@ async def test_display_not_visible(hass, freezer, get_image, notifications):
     assert problem.state == "on"
     assert problem.attributes["reason"] == "display_not_fully_visible"
     assert "not fully in the picture" in create.call_args.args[1]
+
+
+async def test_refill_needed(hass, freezer, get_image, notifications):
+    create, dismiss = notifications
+    refill = "binary_sensor.boiler_refill_needed"
+    await setup(hass)
+    assert hass.states.get(refill).state == "off"
+
+    # Out of pellets, the boiler cooled down and stopped.
+    get_image.return_value = jpeg("min_temp_stop_35.7C.jpg")
+    await tick(hass, freezer, 1)
+    assert hass.states.get("sensor.boiler_state").state == "Min temp, Stop"
+    state = hass.states.get(refill)
+    assert state.state == "on"
+    assert state.attributes["reason"] == "stopped"
+    assert create.call_args.kwargs["title"] == "Boiler needs pellets"
+
+    # The state line blinks; it stays on in between.
+    get_image.return_value = jpeg("min_temp_stop_blank.jpg")
+    await tick(hass, freezer, 5)
+    assert hass.states.get(refill).state == "on"
+
+    # Refilled and running again.
+    get_image.return_value = jpeg("running_72.4C.jpg")
+    await tick(hass, freezer, 15)
+    assert hass.states.get(refill).state == "off"
+    dismiss.assert_called_with(hass, "ulstruplund_camera.boiler_display_pellets")

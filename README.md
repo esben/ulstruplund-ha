@@ -384,6 +384,7 @@ ulstruplund:
 | `sensor.boiler_flue_gas_oxygen` | O2 in the flue gas, % |
 | `sensor.boiler_feed_pulse` | current pellet feed pulse, s |
 | `binary_sensor.boiler_display_camera` | problem: the display is not readable |
+| `binary_sensor.boiler_refill_needed` | problem: the pellet magazine has run empty |
 
 Every minute, the integration takes a snapshot from the camera, finds the
 display in it, and reads the text by matching the dots of each character
@@ -416,6 +417,18 @@ automation:
             Cannot read the boiler display:
             {{ trigger.to_state.attributes.description }}.
 ```
+
+The refill sensor turns on when the boiler is burning out: as the magazine
+runs empty, the boiler feeds ever longer pulses at full output, but the flue
+gas oxygen rises as less burns. It turns on when, over 15 minutes, the median
+feed pulse is at least 1.5 s and the median oxygen at least 13 % (in normal
+running, the median feed pulse stays below 1.0 s), or when the display shows
+"Min temp, Stop". When the magazine ran empty on 2 January 2027, that was
+about 1.5 hours before the boiler temperature started to fall.
+A notification in Home Assistant says to refill, and its `reason` attribute is
+`burning_out` or `stopped`. It turns off when the boiler has run normally
+again for 15 minutes. For a push notification, use an automation like the one
+above, on `binary_sensor.boiler_refill_needed`.
 
 The camera should see the whole display, straight on if possible, with a
 margin around it, and without reflections or direct sunlight; in strong

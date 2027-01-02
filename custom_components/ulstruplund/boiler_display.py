@@ -20,6 +20,7 @@ from homeassistant.util import dt as dt_util
 
 from .const import CONF_CAMERA, CONF_SCAN_INTERVAL, DOMAIN
 from .display_reader import UNKNOWN, Quad, Status, read_display
+from .pellets import PelletMonitor
 from .twin_heat import BoilerStatus, parse
 
 _LOGGER = logging.getLogger(__name__)
@@ -80,6 +81,7 @@ class BoilerDisplay:
         self.reason: str | None = None
         self.lines: list[str] = []
         self.problem = False
+        self.pellets = PelletMonitor()
         self._listeners: list[Callable[[], None]] = []
 
     @callback
@@ -135,6 +137,7 @@ class BoilerDisplay:
             self._failed(now, Status.UNREADABLE if unclear else OTHER_SCREEN)
             return
         read = False
+        values: dict[str, Any] = {}
         for key in ("state", *RANGES):
             value = getattr(boiler, key)
             if value is None:
@@ -142,7 +145,12 @@ class BoilerDisplay:
             if key in RANGES and not RANGES[key][0] <= value <= RANGES[key][1]:
                 continue
             self._values[key] = _Value(value, now)
+            values[key] = value
             read = True
+        if self.pellets.update(
+            now, values.get("state"), values.get("feed_pulse"), values.get("oxygen")
+        ):
+            self._notify_pellets()
         if read:
             # Only a grid that read values is good to start from next time.
             self._grid = grid
@@ -177,3 +185,18 @@ class BoilerDisplay:
             )
         else:
             persistent_notification.async_dismiss(self.hass, notification_id)
+
+    def _notify_pellets(self) -> None:
+        notification_id = f"{DOMAIN}_{self.camera}_pellets"
+        if not self.pellets.empty:
+            persistent_notification.async_dismiss(self.hass, notification_id)
+            return
+        _LOGGER.warning("The %s is running out of pellets", self.name.lower())
+        persistent_notification.async_create(
+            self.hass,
+            f"The {self.name.lower()} is running out of pellets: it feeds at full "
+            "output, but less and less burns. Refill the magazine; if the display "
+            'shows "Min temp, Stop", restart the boiler as well.',
+            title=f"{self.name} needs pellets",
+            notification_id=notification_id,
+        )
